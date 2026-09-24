@@ -118,18 +118,6 @@ class Asimov1SceneCfg(InteractiveSceneCfg):
         history_length=3,
         track_air_time=True,
     )
-    self_collision = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/.*_(wrist_yaw|elbow|knee|ankle_roll)_link",
-        filter_prim_paths_expr=[
-            "{ENV_REGEX_NS}/Robot/pelvis_link",
-            "{ENV_REGEX_NS}/Robot/waist_yaw_link",
-            "{ENV_REGEX_NS}/Robot/.*_hip_pitch_link",
-            "{ENV_REGEX_NS}/Robot/.*_hip_roll_link",
-            "{ENV_REGEX_NS}/Robot/.*_hip_yaw_link",
-            "{ENV_REGEX_NS}/Robot/.*_shoulder_roll_link",
-        ],
-    )
-
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
         spawn=sim_utils.DomeLightCfg(intensity=750.0, color=(0.9, 0.9, 0.9)),
@@ -148,7 +136,7 @@ class CommandsCfg:
         rel_heading_envs=0.5,
         heading_command=True,
         heading_control_stiffness=0.5,
-        debug_vis=True,
+        debug_vis=False,
         ranges=mdp.UniformVelocityCommandCfg.Ranges(
             lin_vel_x=(-0.6, 0.8),
             lin_vel_y=(-0.5, 0.5),
@@ -519,12 +507,6 @@ class RewardsCfg:
         weight=-5e-4,
         params={"sensor_name": "feet_contact", "max_force": 350.0},
     )
-    self_collisions = RewTerm(
-        func=mdp.self_collision_cost,
-        weight=-1.0,
-        params={"sensor_name": "self_collision"},
-    )
-
 
 # Terminations
 

@@ -42,6 +42,12 @@ then mirrors joint and body data into a separate clip so AMP samples both gait
 directions. The AMP discriminator currently uses joint positions and velocities;
 the adjusted ankle angles are not used to recompute body kinematics.
 
+The training task omits the old filtered self-collision reward because its
+contact sensor selected multiple source links. IsaacLab's filtered contact
+sensor supports a single source link per environment, and the old filter
+caused a PhysX startup error at 4,096 environments per GPU. Physical
+self-collisions remain enabled on the robot.
+
 **Quick Test**
 create a small job to see if the full training code is working end2end. These settings should work for most gpus and finished relatively quickly.
 
