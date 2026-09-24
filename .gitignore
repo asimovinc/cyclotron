@@ -21,9 +21,11 @@ wandb/
 *.pt
 *.onnx
 
-# Motion data is ignored by default except for the one training clip in this repository.
+# Motion data is ignored by default except for the AMP source and derived training clips.
 *.npz
 !source/isaac_asimov/isaac_asimov/tasks/locomotion/motions/policy_delay_walk_slow.npz
+!source/isaac_asimov/isaac_asimov/tasks/locomotion/motions/policy_delay_walk_slow_repaired.npz
+!source/isaac_asimov/isaac_asimov/tasks/locomotion/motions/policy_delay_walk_slow_repaired_mirrored.npz
 
 # IDE and operating system files
 .DS_Store

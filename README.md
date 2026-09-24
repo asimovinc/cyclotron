@@ -25,6 +25,23 @@ to reuse, want conda instead of uv, or just want to understand what each
 install step does: **[Advanced Install](INSTALL.md)**.
 
 ## Train
+
+The AMP task uses two derived clips: an ankle-safe version of the original
+walking reference and its left/right mirror. Regenerate them after changing
+the source clip with:
+
+```bash
+python scripts/prepare_motion_reference.py \
+    source/isaac_asimov/isaac_asimov/tasks/locomotion/motions/policy_delay_walk_slow.npz \
+    source/isaac_asimov/isaac_asimov/tasks/locomotion/motions/policy_delay_walk_slow_repaired.npz
+```
+
+The preparation scales both ankle-roll trajectories below 0.08 rad and both
+ankle-pitch trajectories below 0.34 rad. It preserves their velocity profiles,
+then mirrors joint and body data into a separate clip so AMP samples both gait
+directions. The AMP discriminator currently uses joint positions and velocities;
+the adjusted ankle angles are not used to recompute body kinematics.
+
 **Quick Test**
 create a small job to see if the full training code is working end2end. These settings should work for most gpus and finished relatively quickly.
 
