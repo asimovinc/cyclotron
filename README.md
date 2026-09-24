@@ -74,14 +74,21 @@ clips during training).
 
 Note: We use 4096 environments to train our baseline locomotion policy using A6000 or pro 6000. You may need to reduce the number of environments if you are training on a gpu with less memory.
 
-**Multi-GPU / distributed** training via `--distributed` (two GPUs, 4096
-environments per GPU):
+**Multi-GPU / distributed** training via `--distributed` (four GPUs, 4096
+environments per GPU, 16384 total):
 
 ```bash
-python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node=2 \
+python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node=4 \
     scripts/rsl_rl/train.py \
-    --task Asimov1-Velocity-AMP-v0 --num_envs 4096 --headless --distributed
+    --task Asimov1-Velocity-AMP-v0 --num_envs 4096 --headless --distributed \
+    --distributed_backend gloo
 ```
+
+This host's PyTorch/NCCL stack fails model-sized GPU collectives with a CUDA
+illegal-memory error. The `gloo` backend has passed a four-GPU AMP training
+iteration; it transfers model updates through host memory while simulation and
+learning still run on each GPU. On hosts with working NCCL, omit the backend
+option for the faster default.
 
 ## Play / Evaluate
 

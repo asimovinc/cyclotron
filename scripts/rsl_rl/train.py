@@ -27,6 +27,9 @@ parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy 
 parser.add_argument(
     "--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes."
 )
+parser.add_argument(
+    "--distributed_backend", choices=("nccl", "gloo"), default="nccl", help="Backend for distributed training."
+)
 parser.add_argument("--export_io_descriptors", action="store_true", default=False, help="Export IO descriptors.")
 parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
@@ -98,6 +101,30 @@ torch.backends.cudnn.deterministic = False
 torch.backends.cudnn.benchmark = False
 
 
+class ConfigurableOnPolicyRunner(OnPolicyRunner):
+    """Use Gloo when NCCL cannot transfer model-sized tensors on this host."""
+
+    def _configure_multi_gpu(self) -> None:
+        if args_cli.distributed_backend == "nccl" or int(os.getenv("WORLD_SIZE", "1")) == 1:
+            return super()._configure_multi_gpu()
+
+        self.gpu_world_size = int(os.environ["WORLD_SIZE"])
+        self.is_distributed = True
+        self.gpu_local_rank = int(os.environ["LOCAL_RANK"])
+        self.gpu_global_rank = int(os.environ["RANK"])
+        self.cfg["multi_gpu"] = {
+            "global_rank": self.gpu_global_rank,
+            "local_rank": self.gpu_local_rank,
+            "world_size": self.gpu_world_size,
+        }
+        if self.device != f"cuda:{self.gpu_local_rank}":
+            raise ValueError(f"Device {self.device} does not match local rank {self.gpu_local_rank}.")
+        torch.distributed.init_process_group(
+            backend="gloo", rank=self.gpu_global_rank, world_size=self.gpu_world_size
+        )
+        torch.cuda.set_device(self.gpu_local_rank)
+
+
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
@@ -119,6 +146,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     if args_cli.distributed:
         env_cfg.sim.device = f"cuda:{app_launcher.local_rank}"
         agent_cfg.device = f"cuda:{app_launcher.local_rank}"
+        # Isaac Sim builds CUDA state while creating the environment. Select the
+        # rank's device before that happens, rather than waiting for RSL-RL to
+        # select it when the runner is constructed.
+        torch.cuda.set_device(app_launcher.local_rank)
 
         seed = agent_cfg.seed + app_launcher.local_rank
         env_cfg.seed = seed
@@ -166,7 +197,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     if agent_cfg.class_name == "OnPolicyRunner":
-        runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
+        runner = ConfigurableOnPolicyRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
     elif agent_cfg.class_name == "DistillationRunner":
         runner = DistillationRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
     else:
