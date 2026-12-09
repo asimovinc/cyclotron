@@ -22,16 +22,34 @@ from cyclotron.code_state import (
     describe_changes,
     edited_run_configs,
     hash_run_configs,
+    prepare_training_code,
     read_code_state,
     record_code_state,
     robot_model_check,
     training_code,
+    training_code_status,
     training_commit,
     training_robot_model,
     write_code_state,
 )
 
 TRAINED_ON = {"commit": "32aef5c5ec11641f785bfd3c4aebb9c4de6bdc6b", "branch": "exp/drift", "dirty": False}
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+
+def make_repo(path):
+    """A git repository at ``path`` with a test identity; returns a ``git(*args)`` that runs in it."""
+    path.mkdir(parents=True, exist_ok=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    return git
 
 
 def with_robot(env: dict, urdf) -> dict:
@@ -48,6 +66,8 @@ def test_code_state_records_git_versions_and_the_robot_model_but_no_files(tmp_pa
     )
     assert list(state) == [
         "cyclotron",
+        "submodules",
+        "dependencies",
         "isaaclab_commit",
         "packages",
         "robot_model",
@@ -56,7 +76,7 @@ def test_code_state_records_git_versions_and_the_robot_model_but_no_files(tmp_pa
         "loaded_checkpoint",
     ]
     # Git's view of the package, not a hash of each of its files.
-    assert set(state["cyclotron"]) == {"commit", "branch", "remote", "dirty"}
+    assert set(state["cyclotron"]) == {"commit", "branch", "remote", "dirty", "pushed"}
     assert state["policy_io"] == io
     write_code_state(str(tmp_path / "params"), state)
     text = (tmp_path / "params" / CODE_STATE_FILE).read_text()
@@ -137,7 +157,8 @@ def test_robot_model_records_its_path_commit_and_whether_the_model_repository_is
     env = {"scene": {"robot": {"spawn": {"asset_path": str(urdf)}}}}
 
     robot = record_code_state(env)["robot_model"]
-    assert set(robot) == {"name", "repo", "urdf_filepath", "sha256", "commit", "dirty"}
+    assert set(robot) == {"name", "repo", "urdf_filepath", "sha256", "commit", "dirty", "urdf_tracked"}
+    assert robot["urdf_tracked"] is True
     assert robot["name"] == "asimov_1"
     # The path from the repository's root, and the repository it belongs to, without credentials.
     assert robot["urdf_filepath"] == "sim-model/urdf/asimov_1.urdf" and robot["repo"] == "menloresearch/asimov-1"
@@ -157,6 +178,7 @@ def test_robot_model_outside_git_has_only_its_file_name_and_hash(tmp_path):
     robot = record_code_state(env)["robot_model"]
     assert robot["urdf_filepath"] == "asimov_1.urdf" and robot["sha256"]
     assert robot["repo"] is None and robot["commit"] is None and robot["dirty"] is None
+    assert robot["urdf_tracked"] is False
     # <robot/> has no name; a file that isn't xml has none either.
     assert robot["name"] is None
     urdf.write_text("not xml")
@@ -237,24 +259,21 @@ def test_remote_credentials_are_not_recorded():
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_dirty_counts_new_files_in_the_package_but_not_elsewhere(tmp_path):
-    def git(*args):
-        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True).stdout
-
-    git("init", "-q")
-    git("config", "user.email", "test@example.com")
-    git("config", "user.name", "test")
-    git("config", "commit.gpgsign", "false")
+def test_dirty_covers_the_whole_repository_but_not_ignored_files(tmp_path):
+    git = make_repo(tmp_path)
     package = tmp_path / "source" / "pkg"
     package.mkdir(parents=True)
     (package / "obs.py").write_text("scale = 0.25\n")
+    (tmp_path / ".gitignore").write_text("private/\n")
     git("add", ".")
     git("commit", "-q", "-m", "trained here")
     assert _git_state(str(package))["dirty"] is False
-    (tmp_path / "README.md").write_text("notes\n")
+    # Private files the repository ignores never count.
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "notes.md").write_text("mine\n")
     assert _git_state(str(package))["dirty"] is False
-    # A new module training imports but nobody added to git: the commit alone isn't the code.
-    (package / "new_reward.py").write_text("weight = 1.0\n")
+    # A changed launch script outside the package changes the run as much as a module in it.
+    (tmp_path / "train.sh").write_text("python train.py\n")
     assert _git_state(str(package))["dirty"] is True
 
 
@@ -374,3 +393,175 @@ def test_training_commit_returns_a_single_raw_commit_or_none(tmp_path):
     write_git_record(ambiguous, "a.diff", "32aef5c5ec11641f785bfd3c4aebb9c4de6bdc6b", "exp/drift")
     write_git_record(ambiguous, "b.diff", "bdf28f5e8b60584fd6b8b50b7433d639c5d8b958", "main")
     assert training_commit(str(ambiguous)) is None
+
+
+def cyclotron_with_submodule(tmp_path):
+    """A cyclotron-like repository: a package, an ignored logs/ folder and an asimov-1 submodule, all committed.
+    Returns git runners for it and for the submodule, and the package folder."""
+    model = make_repo(tmp_path / "asimov-1-origin")
+    (tmp_path / "asimov-1-origin" / "model.urdf").write_text('<robot name="asimov_1"/>')
+    model("add", ".")
+    model("commit", "-q", "-m", "model")
+    root = tmp_path / "cyclotron"
+    git = make_repo(root)
+    package = root / "source" / "pkg"
+    package.mkdir(parents=True)
+    (package / "task.py").write_text("reward = 1.0\n")
+    (root / ".gitignore").write_text("logs/\n")
+    git("add", ".")
+    origin = str(tmp_path / "asimov-1-origin")
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "third_party/asimov-1")
+    git("commit", "-q", "-m", "base")
+    submodule = make_repo(root / "third_party" / "asimov-1")  # sets the identity in the cloned submodule
+    return git, submodule, package
+
+
+@needs_git
+def test_uncommitted_changes_are_saved_as_a_patch_that_rebuilds_the_code(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    git = make_repo(root)
+    package = root / "pkg"
+    package.mkdir()
+    (package / "task.py").write_text("reward = 1.0\n")
+    (root / ".gitignore").write_text("private/\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD").strip()
+    (package / "task.py").write_text("reward = 2.0\n")
+    (package / "new_term.py").write_text("weight = 0.5\n")
+    (package / "clip.bin").write_bytes(bytes(range(256)))
+    (root / "private").mkdir()
+    (root / "private" / "notes.txt").write_text("not for the run\n")
+    monkeypatch.setattr("cyclotron.code_state.LARGE_FILE_BYTES", 1000)
+    (package / "dataset.npz").write_bytes(b"x" * 2000)
+
+    run = tmp_path / "run"
+    code = record_code_state(package=str(package), patch_dir=str(run / "git"))["cyclotron"]
+    patch = run / "git" / "cyclotron.patch"
+    assert code["commit"] == base and code["dirty"] is True and code["pushed"] is False
+    assert code["patch"] == {"file": "git/cyclotron.patch", "sha256": hashlib.sha256(patch.read_bytes()).hexdigest()}
+    # Too large to be code: left out, and counted so the record says the patch isn't the whole difference.
+    assert code["patch_left_out"] == 1
+    assert b"dataset.npz" not in patch.read_bytes() and b"not for the run" not in patch.read_bytes()
+    # The repository's own staging area is untouched: the new files are still untracked.
+    assert git("diff", "--cached", "--name-only") == ""
+    assert "?? pkg/new_term.py" in git("status", "--porcelain")
+
+    # The commit plus the patch is the code the run trained with, new and binary files included.
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(root), str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "apply", str(patch)], check=True)
+    for name in ("task.py", "new_term.py", "clip.bin"):
+        assert (clone / "pkg" / name).read_bytes() == (package / name).read_bytes()
+    assert not (clone / "private").exists()
+    # The record names the patch wherever it names the code.
+    write_code_state(str(run / "params"), {"cyclotron": {**code, "branch": "main"}})
+    expected = f"main @ {base[:7]} with uncommitted changes, saved in the run's git/cyclotron.patch"
+    assert training_code(str(run)) == expected
+
+
+@needs_git
+def test_pushed_says_whether_a_remote_branch_has_the_commit(tmp_path):
+    root = tmp_path / "repo"
+    git = make_repo(root)
+    (root / "a.py").write_text("x = 1\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "a")
+    assert _git_state(str(root / "a.py"))["pushed"] is False  # no remote at all
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "origin.git")], check=True)
+    git("remote", "add", "origin", str(tmp_path / "origin.git"))
+    assert _git_state(str(root / "a.py"))["pushed"] is False
+    git("push", "-q", "origin", "main")
+    assert _git_state(str(root / "a.py"))["pushed"] is True
+    (root / "a.py").write_text("x = 2\n")
+    git("commit", "-q", "-am", "b")
+    assert _git_state(str(root / "a.py"))["pushed"] is False
+
+
+@needs_git
+def test_a_snapshot_commits_the_working_trees_to_a_branch_without_touching_the_checkout(tmp_path):
+    git, submodule, package = cyclotron_with_submodule(tmp_path)
+    head, model_head = git("rev-parse", "HEAD").strip(), submodule("rev-parse", "HEAD").strip()
+    (package / "task.py").write_text("reward = 2.0\n")
+    git("add", "source/pkg/task.py")  # staged, and must stay staged
+    (package / "new.py").write_text("x = 1\n")
+    edited = '<robot name="asimov_1"><link name="foot"/></robot>'
+    (tmp_path / "cyclotron" / "third_party" / "asimov-1" / "model.urdf").write_text(edited)
+
+    logs = []
+    taken = prepare_training_code("Asimov1-Velocity-v0", snapshot=True, log=logs.append, package=str(package))
+    branch = taken["branch"]
+    assert branch.startswith("exp/Asimov1-Velocity-v0/") and f"Committed to branch {branch}" in logs[-1]
+    # The checkout is as it was: same branch and commits, the same staged change, the same files.
+    assert git("rev-parse", "--abbrev-ref", "HEAD").strip() == "main" and git("rev-parse", "HEAD").strip() == head
+    assert git("diff", "--cached", "--name-only").strip() == "source/pkg/task.py"
+    assert submodule("rev-parse", "HEAD").strip() == model_head
+    assert (package / "task.py").read_text() == "reward = 2.0\n" and (package / "new.py").exists()
+    # Each repository with changes has the branch, on top of its HEAD; cyclotron's points at the submodule's.
+    model_snapshot = submodule("rev-parse", branch).strip()
+    assert submodule("show", f"{branch}:model.urdf") == edited
+    assert git("show", f"{branch}:source/pkg/new.py") == "x = 1\n"
+    assert git("rev-parse", f"{branch}:third_party/asimov-1").strip() == model_snapshot
+    assert git("rev-parse", f"{branch}^").strip() == head
+
+    # The run records the snapshot as its code: committed, on the snapshot branch, made on top of main.
+    state = record_code_state(package=str(package), patch_dir=str(tmp_path / "run" / "git"), snapshot=taken)
+    code, model = state["cyclotron"], state["submodules"]["third_party/asimov-1"]
+    assert code["commit"] == git("rev-parse", branch).strip() and code["branch"] == branch
+    assert code["dirty"] is False and code["snapshot_of"] == {"commit": head, "branch": "main"}
+    assert model["commit"] == model_snapshot and model["dirty"] is False
+    assert not (tmp_path / "run" / "git").exists()
+    # The same checkout recorded without the snapshot: each repository's changes in its own patch.
+    state = record_code_state(package=str(package), patch_dir=str(tmp_path / "run2" / "git"))
+    assert state["cyclotron"]["dirty"] is True and state["submodules"]["third_party/asimov-1"]["dirty"] is True
+    assert sorted(os.listdir(tmp_path / "run2" / "git")) == ["asimov-1.patch", "cyclotron.patch"]
+
+
+@needs_git
+def test_training_stops_on_uncommitted_code_unless_it_is_committed_or_allowed(tmp_path, monkeypatch):
+    git, _, package = cyclotron_with_submodule(tmp_path)
+    logs = []
+
+    def prepare(**kwargs):
+        return prepare_training_code("Asimov1-Velocity-v0", log=logs.append, package=str(package), **kwargs)
+
+    # Files in .gitignore are private and never count.
+    (tmp_path / "cyclotron" / "logs").mkdir()
+    (tmp_path / "cyclotron" / "logs" / "notes.txt").write_text("mine\n")
+    assert prepare() is None
+    (package / "task.py").write_text("reward = 3.0\n")
+    # Without a terminal to ask in, training stops and says how to go on.
+    with pytest.raises(SystemExit, match="--snapshot .* --allow-dirty"):
+        prepare()
+    assert "    " + " M source/pkg/task.py" in logs[-1]
+    with pytest.raises(SystemExit, match="Stopped"):
+        prepare(interactive=True, ask=lambda question: "n")
+    assert prepare(allow_dirty=True) is None and "--allow-dirty" in logs[-1]
+    assert git("branch", "--list", "exp/*") == ""
+    taken = prepare(interactive=True, ask=lambda question: "y")
+    assert list(taken["commits"]) == [os.path.realpath(tmp_path / "cyclotron")]
+    # A new file too large to be code isn't committed by a snapshot.
+    monkeypatch.setattr("cyclotron.code_state.LARGE_FILE_BYTES", 10)
+    (package / "clip.bin").write_bytes(b"x" * 100)
+    with pytest.raises(SystemExit, match="bigger than"):
+        prepare(snapshot=True)
+
+
+def test_training_code_status_names_uncommitted_and_unpushed_repositories(tmp_path):
+    state = {
+        "cyclotron": {"commit": "a" * 40, "branch": "main", "dirty": False, "pushed": True},
+        "submodules": {
+            "third_party/asimov-1": {"commit": "b" * 40, "branch": None, "dirty": True, "pushed": False},
+            "third_party/humanoid-policy-viewer": {"commit": "c" * 40, "initialized": False},
+        },
+        "dependencies": {
+            "isaaclab": {"commit": "d" * 40, "branch": "user/ariel/upperbody-ik", "dirty": True, "pushed": False},
+            "rsl-rl-lib": {"submodule": "third_party/rsl_rl"},
+        },
+    }
+    write_code_state(str(tmp_path / "params"), state)
+    named = ["third_party/asimov-1 (a detached HEAD @ bbbbbbb)", "isaaclab (user/ariel/upperbody-ik @ ddddddd)"]
+    assert training_code_status(str(tmp_path)) == {"uncommitted": named, "unpushed": named}
+    # A run from before training checked pushing, with dirtiness unknown: uncommitted, not unpushed.
+    write_code_state(str(tmp_path / "params"), {"cyclotron": {"commit": "e" * 40, "branch": "main", "dirty": None}})
+    assert training_code_status(str(tmp_path)) == {"uncommitted": ["cyclotron (main @ eeeeeee)"], "unpushed": []}

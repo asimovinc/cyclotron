@@ -60,6 +60,8 @@ Every flag of `scripts/rsl_rl/train.py`, all optional:
 | `--logger {tensorboard,wandb,neptune}` | Logger module. Defaults to the task's setting (tensorboard). |
 | `--log_project_name <name>` | Project name for wandb or neptune. |
 | `--distributed` | Multi-GPU training via `torch.distributed.run` (see below). Needs a GPU device. |
+| `--snapshot` | If cyclotron or its submodules have uncommitted changes, commit them to a new branch `exp/<task>/<timestamp>` without asking; your checkout is unchanged (see [Committed code](code-changes-since-training.md#committed-code)). |
+| `--allow-dirty` | Train even with uncommitted changes in cyclotron or its submodules; the run saves them as patches in `git/`. |
 | `--agent <entry_point>` | RL agent configuration entry point (default `rsl_rl_cfg_entry_point`). |
 | `--export_io_descriptors` | Export the environment's IO descriptors alongside the run. |
 | `--ray-proc-id <n>` | Set automatically by the Ray integration; leave it alone. |
@@ -122,9 +124,21 @@ where `<run>` is a timestamp plus the run name:
 | --- | --- |
 | `model_<n>.pt` | Checkpoints, written every `save_interval` iterations (500 for the stock tasks) and at the end. |
 | `params/env.yaml`, `params/agent.yaml` | The task and training settings the run actually used, overrides included. |
-| `params/code_state.yaml` | What the run was trained with: the commit, the robot model's sha256, a hash of the network's code, and the joints and gains the policy's inputs and outputs resolved to; what [`--export` and `--play` compare against](code-changes-since-training.md). Also the sha256 of `env.yaml` and `agent.yaml`, so `--export` and `--share` refuse them once edited. |
-| `git/` | rsl_rl's own records: the repo's commit and diff at training time. |
+| `params/code_state.yaml` | What the run was trained with: the commit of cyclotron, its submodules and Isaac Lab, the robot model's sha256, a hash of the network's code, and the joints and gains the policy's inputs and outputs resolved to; what [`--export` and `--play` compare against](code-changes-since-training.md). Also the sha256 of `env.yaml` and `agent.yaml`, so `--export` and `--share` refuse them once edited. |
+| `git/<repo>.patch` | Only when a repository had uncommitted changes: all of them, new files included, to apply on its recorded commit ([Patches](code-changes-since-training.md#patches)). Never exported or shared. |
+| `git/<repo>.diff` | rsl_rl's own records: the repo's commit and the diff of its tracked files at training time. |
 | `events.out.tfevents.*` | Tensorboard event files. Watch them with `tensorboard --logdir logs/rsl_rl/<experiment_name>`. |
+
+### Committed code
+
+Before Isaac Sim starts, training checks that cyclotron and its checked-out
+submodules have nothing uncommitted. Files in `.gitignore` don't count, and
+pushing isn't required. If something is uncommitted, training lists it and
+offers to commit it to a new branch `exp/<task>/<timestamp>`, leaving your
+checkout as it is. Answer `n` and training stops, so you can commit yourself.
+Runs without a terminal, such as `--distributed` runs, need `--snapshot` or
+`--allow-dirty`. Details are in
+[Committed code](code-changes-since-training.md#committed-code).
 
 ### Resuming
 
@@ -147,6 +161,10 @@ python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node=2 \
     scripts/rsl_rl/train.py \
     --task Asimov1-Velocity-AMP-v0 --num_envs 4096 --headless --distributed
 ```
+
+Only the main process checks for uncommitted code, and it can't ask. With
+uncommitted changes, add `--snapshot` to commit them to a branch, or
+`--allow-dirty` to train with them uncommitted.
 
 ### Resume or fine-tune from a specific checkpoint
 

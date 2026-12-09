@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 
-from cyclotron.code_state import edited_run_configs, hash_run_configs
+from cyclotron.code_state import edited_run_configs, hash_run_configs, training_code_status
 from cyclotron.hub import checkpoints, infer_task, rehash_uploaded_run_configs, strip_local_paths
 from cyclotron.run_config import generated_run_configs
 
@@ -31,7 +31,7 @@ README_TEMPLATE = """---
 library_name: asimov
 pipeline_tag: robotics
 license: bsd-3-clause
----
+{tags}---
 
 # {title}
 
@@ -41,7 +41,10 @@ license: bsd-3-clause
 {policy_pt}- `agent.yaml` records the actor-critic and AMP training settings, including the motion data configuration.
 - `env.yaml` records the simulation and locomotion task settings, including observations, actions, commands, and rewards.
 {code_state}- Training and evaluation code: [menloresearch/cyclotron](https://github.com/menloresearch/cyclotron).
-"""
+{code_note}"""
+# Hub tags of a policy whose training code isn't all in pushed commits; the card says which repositories.
+UNCOMMITTED_TAG = "code-uncommitted"
+UNPUSHED_TAG = "code-unpushed"
 CODE_STATE_LINE = (
     "- `code_state.yaml` records the code the policy was trained with: the commit, the robot model, the package"
     " versions, a hash of the network's code, the joints and gains the policy's inputs and outputs resolved to, and"
@@ -131,6 +134,26 @@ def export_policy(checkpoint: str, task: str, output_dir: str) -> None:
         sys.exit(f"[ERROR] The export finished without writing {' and '.join(missing)}.")
 
 
+def code_tags(status: dict[str, list[str]]) -> tuple[list[str], str]:
+    """The Hub tags and model card lines for a run trained with uncommitted changes or unpushed commits
+    (``training_code_status``). Sharing such a run is allowed, but the card says so; the changes themselves stay in
+    the run's git/ folder and are never uploaded."""
+    tags, note = [], ""
+    if status["uncommitted"]:
+        tags.append(UNCOMMITTED_TAG)
+        note += (
+            f"- Trained with uncommitted changes in {', '.join(status['uncommitted'])}. They are not published, so the"
+            f" recorded commits alone don't rebuild the training code (tag `{UNCOMMITTED_TAG}`).\n"
+        )
+    if status["unpushed"]:
+        tags.append(UNPUSHED_TAG)
+        note += (
+            f"- Trained from commits that were on no remote branch when this was shared: {', '.join(status['unpushed'])}"
+            f" (tag `{UNPUSHED_TAG}`).\n"
+        )
+    return tags, note
+
+
 def stale_files(repo_files: list[str], uploaded: list[str]) -> list[str]:
     """The files an earlier share put in the repo that this one doesn't upload, e.g. a code_state.yaml or policy.pt
     that would otherwise be published next to a policy they don't belong to."""
@@ -180,11 +203,16 @@ def main() -> None:
         except ValueError as error:
             sys.exit(f"[ERROR] {error}")
 
+    tags, code_note = code_tags(training_code_status(run_dir))
+    if tags:
+        print(f"[INFO] Tagging the model {' and '.join(tags)}; the card says:\n{code_note}", end="")
     readme = README_TEMPLATE.format(
         title=args_cli.title,
         summary=args_cli.summary,
         policy_pt=POLICY_PT_LINE if needs_export else "",
         code_state=CODE_STATE_LINE if "code_state.yaml" in files else "",
+        tags="tags:\n" + "".join(f"- {tag}\n" for tag in tags) if tags else "",
+        code_note=code_note,
     )
 
     # Upload copies of the yaml files without the training machine's file paths; the run directory is left as is.

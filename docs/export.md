@@ -214,6 +214,12 @@ flowchart TD
    cyclotron recorded one) and nothing can check the export against its
    training code. The exported policy is tagged
    (`code_state_missing` in the [deploy metadata](#deploy-metadata)).
+   A run trained with uncommitted changes, in cyclotron, a submodule or Isaac
+   Lab, gets a warning naming the repositories, and its `trained_commit` ends
+   in `-dirty`. Commits on no remote branch get a note. The changes' patches
+   stay in the run's `git/` folder and are never copied into the export.
+   Neither stops the export, also with `--strict`. See
+   [Committed code](code-changes-since-training.md#committed-code).
 9. **The current code can hold every saved setting.** Stops when it can't,
    one line per setting: an observation term, actuator group or config field
    the code no longer has; a function it can't import under the saved name

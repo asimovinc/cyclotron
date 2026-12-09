@@ -120,6 +120,8 @@ def _check_fetchable(trained: dict) -> None:
     commit, repo, path = trained.get("commit"), trained.get("repo"), trained.get("urdf_filepath")
     if not commit:
         raise RobotModelUnavailable("the run records no commit of it (git didn't track its urdf at training)")
+    if trained.get("urdf_tracked") is False:
+        raise RobotModelUnavailable("its urdf wasn't committed, unchanged, in its repository at training")
     if trained.get("dirty") is not False:
         changes = "had uncommitted changes" if trained.get("dirty") else "may have had uncommitted changes"
         raise RobotModelUnavailable(f"its repository {changes} at training, so the commit alone isn't the model")

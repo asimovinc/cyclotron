@@ -9,6 +9,7 @@
 import argparse
 import logging
 import os
+import sys
 import time
 from datetime import datetime
 
@@ -33,7 +34,13 @@ from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, create_rsl_rl_runner, handle_
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
 import cyclotron.tasks  # noqa: F401
-from cyclotron.code_state import hash_run_configs, record_code_state, write_code_state
+from cyclotron.code_state import (
+    PATCH_DIR,
+    hash_run_configs,
+    prepare_training_code,
+    record_code_state,
+    write_code_state,
+)
 from cyclotron.policy_io import resolve_policy_io
 
 import cli_args  # isort: skip
@@ -53,6 +60,25 @@ parser.add_argument(
 parser.add_argument("--export_io_descriptors", action="store_true", default=False, help="Export IO descriptors.")
 parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
+)
+code_group = parser.add_mutually_exclusive_group()
+code_group.add_argument(
+    "--snapshot",
+    action="store_true",
+    default=False,
+    help=(
+        "If cyclotron or its submodules have uncommitted changes, commit them to a new branch exp/<task>/<timestamp>"
+        " without changing your checkout, instead of asking. Needed for --distributed and other runs without a"
+        " terminal to ask in."
+    ),
+)
+code_group.add_argument(
+    "--allow-dirty",
+    "--allow_dirty",
+    dest="allow_dirty",
+    action="store_true",
+    default=False,
+    help="Train even if cyclotron or its submodules have uncommitted changes; the run saves them as patches in git/.",
 )
 cli_args.add_rsl_rl_args(parser)
 cli_args.add_launcher_args(parser)
@@ -87,6 +113,9 @@ torch.backends.cudnn.benchmark = False
 
 # The rank of this process with --distributed, None otherwise; set by torch.distributed.run.
 RANK = int(os.getenv("RANK", "0")) if args_cli.distributed else None
+
+# What prepare_training_code committed before training, if anything: the run records it as its code.
+SNAPSHOT = None
 
 
 def print_run_info(log_dir: str) -> None:
@@ -180,6 +209,8 @@ def train(env_cfg, agent_cfg):
                 loaded_checkpoint=loaded,
                 agent=agent_dict,
                 policy_io=resolve_policy_io(env.unwrapped, agent_dict),
+                patch_dir=os.path.join(log_dir, PATCH_DIR),
+                snapshot=SNAPSHOT,
             )
         except Exception as error:
             # Bookkeeping never stops training; --export then reports what the run couldn't record.
@@ -203,4 +234,13 @@ def train(env_cfg, agent_cfg):
 
 
 if __name__ == "__main__":
+    # Before Isaac Sim starts, so a stop costs nothing. Only the main process checks: it alone records the code, and
+    # stopping it stops the other processes of a --distributed run.
+    if RANK in (None, 0):
+        SNAPSHOT = prepare_training_code(
+            args_cli.task,
+            allow_dirty=args_cli.allow_dirty,
+            snapshot=args_cli.snapshot,
+            interactive=RANK is None and sys.stdin.isatty(),
+        )
     main()

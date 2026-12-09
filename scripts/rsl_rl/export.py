@@ -112,6 +112,7 @@ from cyclotron.code_state import (
     ACTOR_CODE_CHANGED,
     ACTOR_CODE_UNRECORDED,
     CODE_STATE_FILE,
+    PATCH_DIR,
     ROBOT_MODEL_CHANGED,
     ROBOT_MODEL_UNCHECKED,
     actor_code_differences,
@@ -121,6 +122,7 @@ from cyclotron.code_state import (
     edited_run_configs,
     read_code_state,
     robot_model_check,
+    training_code_status,
 )
 from cyclotron.onnx_export import (
     BUNDLE_YAMLS,
@@ -323,6 +325,19 @@ def export(simulation: contextlib.ExitStack):
         log(
             f"[WARNING] Training couldn't record the code in {CODE_STATE_FILE} ({code_state['error']}),"
             " so only the env.yaml and agent.yaml hashes can be checked against it."
+        )
+    # Reported, never a stop, also with --strict: --share may publish such a run, tagged.
+    status = training_code_status(run_dir)
+    if status["uncommitted"]:
+        log(
+            f"[WARNING] The run was trained with uncommitted changes in: {', '.join(status['uncommitted'])}. Its"
+            f" commits alone aren't its code; training saved the changes as patches in the run's {PATCH_DIR}/ folder,"
+            " which an export never copies. The exported policy's trained_commit ends in -dirty."
+        )
+    if status["unpushed"]:
+        log(
+            f"[INFO] Not on any remote branch: {', '.join(status['unpushed'])}. Push these commits so the run's code"
+            " can be checked out on another machine."
         )
 
     problems = restore_policy_settings(env_cfg, agent_cfg, *load_run_configs(run_dir))
