@@ -139,8 +139,9 @@ def play(env_cfg, agent_cfg):
         robot_loaded, robot_note = load_training_robot_model(env_cfg, log_dir)
         if robot_loaded:
             print(f"[INFO] {robot_loaded}")
-    # The hardware parameters of the robot model just chosen (its motors.yaml and kinematics).
-    env_cfg.apply_hardware_model()
+    # The settings chosen on the command line (env.lower_body_policy, which must match the run's) and the hardware
+    # parameters of the robot model just chosen (its motors.yaml and kinematics).
+    env_cfg.finalize()
 
     env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=False)
     # Compared where train.py saves params/: after the environment is created, which resolves parts of the config.

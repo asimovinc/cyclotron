@@ -7,6 +7,7 @@ __all__ = [
     "HeadingHoldVelocityCommand",
     "HeadingHoldVelocityCommandCfg",
     "randomize_joint_default_pos",
+    "randomize_upper_body_motion",
     "foot_pos_w",
     "foot_vel_w",
     "foot_height",
@@ -41,7 +42,7 @@ __all__ = [
 from isaaclab.envs.mdp import *
 
 from .commands import HeadingHoldVelocityCommand, HeadingHoldVelocityCommandCfg
-from .events import randomize_joint_default_pos
+from .events import randomize_joint_default_pos, randomize_upper_body_motion
 from .observations import (
     delayed_obs,
     foot_air_time,

@@ -35,6 +35,7 @@ from cyclotron.assets.robots.asimov_1 import (
 )
 
 from . import mdp
+from .lower_body import configure_lower_body
 
 COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(8.0, 8.0),
@@ -414,6 +415,8 @@ class EventCfg:
             }
         },
     )
+    # With lower_body_policy: the sampled motion of the joints the policy doesn't drive (lower_body.py).
+    upper_body_motion: EventTerm | None = None
 
 
 # Rewards
@@ -601,6 +604,15 @@ class Asimov1VelocityEnvCfg(ManagerBasedRLEnvCfg):
     terminations: TerminationsCfg = TerminationsCfg()
     events: EventCfg = EventCfg()
 
+    lower_body_policy: bool = False
+    """Train a policy for the 12 leg joints only (``env.lower_body_policy=true``): the waist, arms and neck follow
+    sampled motion, the policy observes the waist yaw joint under the torso IMU, and AMP compares the legs. See
+    lower_body.py."""
+
+    sample_upper_body_motion: bool = True
+    """With ``lower_body_policy``: drive the upper body along sampled motion. The play tasks hold it at the default
+    pose instead."""
+
     def __post_init__(self):
         self.decimation = 4
         self.episode_length_s = 20.0
@@ -611,15 +623,23 @@ class Asimov1VelocityEnvCfg(ManagerBasedRLEnvCfg):
         # Isaac Lab's own actuator models: the native ones give every environment the maximum delay, not one drawn
         # between the actuators' min_delay and max_delay.
         self.sim.use_newton_actuators = False
+        self.finalize()
+
+    def finalize(self):
+        """Complete the config for the settings chosen on the command line and the robot model it loads: the
+        lower-body policy when ``lower_body_policy`` is set, then the hardware parameters (``apply_hardware_model``).
+        ``__post_init__`` calls it; the scripts call it again last before building the environment, after the Hydra
+        overrides and anything that changes the urdf (the run's own model at ``--play`` and ``--export``). Running it
+        again changes nothing."""
+        if self.lower_body_policy:
+            configure_lower_body(self, sample_upper_body_motion=self.sample_upper_body_motion)
         self.apply_hardware_model()
 
     def apply_hardware_model(self):
         """Fill the robot's hardware parameters in from the robot model its urdf belongs to: the actuators' armature
         and friction (``motors.yaml``), the spawn height, and, for every observation and reward term that has them,
         where the IMU is (``asset_cfg`` and ``mounting``: the urdf's ``imu_link``) and each foot's sole point
-        (``soles``, from the foot's collision geometry). ``__post_init__`` calls it; the scripts call it again last
-        before building the environment, after anything that changes the urdf (a Hydra override, the run's own model at
-        ``--play`` and ``--export``)."""
+        (``soles``, from the foot's collision geometry)."""
         robot = apply_hardware_model(self.scene.robot)
         urdf = robot.spawn.asset_path
         imu_body, mounting = hardware_model.imu_mount(urdf)
@@ -642,6 +662,8 @@ class Asimov1VelocityEnvCfg(ManagerBasedRLEnvCfg):
 @configclass
 class Asimov1VelocityEnvCfg_PLAY(Asimov1VelocityEnvCfg):
     def __post_init__(self):
+        # With lower_body_policy, the upper body holds its default pose.
+        self.sample_upper_body_motion = False
         super().__post_init__()
         self.scene.num_envs = 32
         self.episode_length_s = int(1e9)

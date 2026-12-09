@@ -121,8 +121,10 @@ ASIMOV_1_STANDING_INIT_STATE = ArticulationCfg.InitialStateCfg(
         "left_shoulder_roll_joint": -0.05,
         "right_shoulder_roll_joint": 0.05,
         ".*_shoulder_yaw_joint": 0.0,
-        "left_elbow_joint": 0.40,
-        "right_elbow_joint": -0.40,
+        # In the urdf's convention, whose elbow zero is the forearm pointing forward (straight arm: left -1.4836,
+        # right +1.4836): the arms nearly straight, 0.4 rad bent.
+        "left_elbow_joint": -1.0836,
+        "right_elbow_joint": 1.0836,
         ".*_wrist_yaw_joint": 0.0,
         "neck_.*_joint": 0.0,
     },
