@@ -304,7 +304,7 @@ def test_a_run_on_the_current_model_loads_it_as_it_is(model_repo):
     cfg = env_cfg(urdf)
     loaded, unavailable = load_training_robot_model(cfg, trained_run(model_repo.tmp, record(model_repo.old)))
     # Only the urdf is known to be the run's.
-    assert loaded == f"Robot model: {urdf} (same URDF as trained)" and unavailable is None
+    assert loaded == f"Robot model: {urdf} (same URDF and motors.yaml as trained)" and unavailable is None
     assert cfg.scene.robot.spawn.asset_path == str(urdf) and cfg.scene.robot.spawn.usd_dir is None
     assert not (model_repo.tmp / "cache").exists()
 
@@ -388,3 +388,21 @@ def test_the_hint_names_the_commit_to_check_out_only_when_it_is_the_model():
     assert robot_model._supply_hint({**clean, "urdf_filepath": "asimov_1.urdf", "commit": None}) == (
         "To load it, set ASIMOV_1_MODEL_DIR=<the model folder the run was trained with>."
     )
+
+
+def test_a_copy_of_the_model_with_other_motor_specs_is_refused(tmp_path):
+    from cyclotron.robot_model import RobotModelUnavailable, _check_urdf
+
+    (tmp_path / "urdf").mkdir()
+    urdf = tmp_path / "urdf" / "asimov_1.urdf"
+    urdf.write_text("<robot/>")
+    (tmp_path / "motors.yaml").write_text("motors: {}")
+    sha = hashlib.sha256(urdf.read_bytes()).hexdigest()
+    motors_sha = hashlib.sha256(b"motors: {}").hexdigest()
+    _check_urdf(str(urdf), {"sha256": sha, "motors_sha256": motors_sha}, "the copy")
+    _check_urdf(str(urdf), {"sha256": sha}, "the copy")  # recorded before motors.yaml existed
+    with pytest.raises(RobotModelUnavailable, match="motors.yaml of the copy has sha256"):
+        _check_urdf(str(urdf), {"sha256": sha, "motors_sha256": "0" * 64}, "the copy")
+    (tmp_path / "motors.yaml").unlink()
+    with pytest.raises(RobotModelUnavailable, match="motors.yaml of the copy is missing"):
+        _check_urdf(str(urdf), {"sha256": sha, "motors_sha256": motors_sha}, "the copy")

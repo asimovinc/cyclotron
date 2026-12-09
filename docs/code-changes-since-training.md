@@ -114,9 +114,11 @@ from there (the first line only when it isn't cached yet):
 ```
 
 When the checkout's URDF already has the recorded sha256, it is loaded as it
-is: `[INFO] Robot model: <the checkout's URDF> (same URDF as trained)`. Only
-the URDF is known to match then, since its sha256 is all the run records of
-the model; meshes changed without it would go unnoticed. The cache is
+is: `[INFO] Robot model: <the checkout's URDF> (same URDF and motors.yaml as trained)`. The
+model folder's `motors.yaml` must have its recorded sha256 too, when the run
+recorded one (runs from before `motors.yaml` record none). Only these two files
+are known to match then, since their sha256 are all the run records of the
+model; meshes changed without them would go unnoticed. The cache is
 `$CYCLOTRON_CACHE_DIR`, else `$XDG_CACHE_HOME/cyclotron`, else
 `~/.cache/cyclotron`; each model is in
 `robot-models/<owner>__<repo>/<commit>__<model folder>/`, readable by the

@@ -29,8 +29,8 @@ import subprocess
 import tempfile
 import urllib.parse
 
-from cyclotron.code_state import _sha256, _short, training_robot_model
-from cyclotron.hardware_model import MODEL_DIR_VARIABLE
+from cyclotron.code_state import _sha256, _short, same_robot_model, training_robot_model
+from cyclotron.hardware_model import MODEL_DIR_VARIABLE, motors_path
 
 # The Hydra override that names the urdf to load (``--play``); given, that urdf is loaded as it is.
 ASSET_PATH_OVERRIDE = "env.scene.robot.spawn.asset_path"
@@ -139,10 +139,20 @@ def _check_fetchable(trained: dict) -> None:
 
 
 def _check_urdf(urdf: str, trained: dict, where: str) -> None:
+    """Raise ``RobotModelUnavailable`` unless ``urdf``, and the ``motors.yaml`` next to it when the run recorded one,
+    have the sha256 the run recorded."""
     digest = _sha256(urdf) if os.path.isfile(urdf) else None
     if digest != trained["sha256"]:
         found = f"has sha256 {digest[:12]}" if digest else "is missing"
         raise RobotModelUnavailable(f"{where} {found}, not the {trained['sha256'][:12]} the run recorded")
+    if trained.get("motors_sha256") is not None:
+        motors = motors_path(urdf)
+        digest = _sha256(motors) if os.path.isfile(motors) else None
+        if digest != trained["motors_sha256"]:
+            found = f"has sha256 {digest[:12]}" if digest else "is missing"
+            raise RobotModelUnavailable(
+                f"the motors.yaml of {where} {found}, not the {trained['motors_sha256'][:12]} the run recorded"
+            )
 
 
 def _fetch(url: str, commit: str, folder: str, staging: str, objects: str | None) -> None:
@@ -272,9 +282,9 @@ def load_training_robot_model(env_cfg, run_dir: str, log=_print) -> tuple[str | 
     current = getattr(spawn, "asset_path", None)
     if not isinstance(current, str):
         return None, None
-    if os.path.isfile(current) and _sha256(current) == trained["sha256"]:
-        # Only the urdf's sha256 is recorded: its meshes may still differ from the run's.
-        return f"Robot model: {current} (same URDF as trained)", None
+    if same_robot_model(current, trained):
+        # Only the urdf's and motors.yaml's sha256 are recorded: the meshes may still differ from the run's.
+        return f"Robot model: {current} (same URDF and motors.yaml as trained)", None
     if MODEL_DIR_VARIABLE in os.environ:
         return None, (
             f"{MODEL_DIR_VARIABLE} is set, so the robot model it names is loaded instead of the run's; unset it to load"

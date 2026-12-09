@@ -25,6 +25,7 @@ from cyclotron.code_state import (
     read_code_state,
     record_code_state,
     robot_model_check,
+    same_robot_model,
     training_code,
     training_commit,
     training_robot_model,
@@ -201,6 +202,27 @@ def test_robot_model_check_compares_the_urdf_the_current_config_loads(tmp_path):
     after = hashlib.sha256(urdf.read_bytes()).hexdigest()[:12]
     line = f"asimov_1.urdf @ unknown (sha256 {before}) -> asimov_1.urdf @ unknown (sha256 {after})"
     assert robot_model_check(run, env) == ("changed", line)
+
+
+def test_robot_model_check_compares_motors_yaml_too(tmp_path):
+    (tmp_path / "model" / "urdf").mkdir(parents=True)
+    urdf = tmp_path / "model" / "urdf" / "asimov_1.urdf"
+    urdf.write_text('<robot name="asimov_1"/>')
+    motors = tmp_path / "model" / "motors.yaml"
+    motors.write_text("motors: {A: {armature: 0.1}}")
+    env = with_robot(make_env(), urdf)
+    run = str(tmp_path / "run")
+    write_code_state(os.path.join(run, "params"), record_code_state(env))
+    assert robot_model_check(run, env) == ("matched", None)
+    # The same urdf with other motor specs is another robot model.
+    before = hashlib.sha256(motors.read_bytes()).hexdigest()[:12]
+    motors.write_text("motors: {A: {armature: 0.2}}")
+    after = hashlib.sha256(motors.read_bytes()).hexdigest()[:12]
+    status, line = robot_model_check(run, env)
+    assert status == "changed" and f"motors.yaml {before}" in line and f"motors.yaml {after}" in line
+    assert not same_robot_model(str(urdf), training_robot_model(run))
+    # A run recorded before motors.yaml existed is compared by its urdf only.
+    assert same_robot_model(str(urdf), {**training_robot_model(run), "motors_sha256": None})
 
 
 def test_describe_changes_says_why_the_run_s_robot_model_wasnt_loaded(tmp_path):

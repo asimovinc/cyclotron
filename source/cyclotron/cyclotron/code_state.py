@@ -385,10 +385,21 @@ def robot_model_check(run_dir: str, env: dict) -> tuple[str, str | None]:
     path = robot_model_path(env)
     if not trained.get("sha256") or path is None:
         return ROBOT_MODEL_UNCHECKED, None
-    if _sha256(path) == trained["sha256"]:
+    if same_robot_model(path, trained):
         return ROBOT_MODEL_MATCHED, None
     now = _robot_model_record(path)
     return ROBOT_MODEL_CHANGED, f"{_model_where(trained)} -> {_model_where(now)}"
+
+
+def same_robot_model(urdf: str, trained: dict) -> bool:
+    """Whether the robot model ``urdf`` belongs to is the one a run recorded (``trained``): the same urdf, and the same
+    ``motors.yaml`` when the run recorded one (runs from before motors.yaml record none)."""
+    if not os.path.isfile(urdf) or _sha256(urdf) != trained.get("sha256"):
+        return False
+    if trained.get("motors_sha256") is None:
+        return True
+    motors = motors_path(urdf)
+    return os.path.isfile(motors) and _sha256(motors) == trained["motors_sha256"]
 
 
 def _model_where(record: dict) -> str:
@@ -396,7 +407,8 @@ def _model_where(record: dict) -> str:
     place = f"{record.get('urdf_filepath') or 'unknown'} @ {_short(record.get('commit'))}"
     if record.get("commit") and record.get("dirty") is not False:
         place += " with uncommitted changes" if record.get("dirty") else " (uncommitted changes unknown)"
-    return f"{place} (sha256 {record['sha256'][:12]})"
+    motors = f", motors.yaml {record['motors_sha256'][:12]}" if record.get("motors_sha256") else ""
+    return f"{place} (sha256 {record['sha256'][:12]}{motors})"
 
 
 def describe_changes(
