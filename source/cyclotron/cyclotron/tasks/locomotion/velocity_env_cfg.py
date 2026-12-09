@@ -26,6 +26,7 @@ from isaaclab.utils import configclass
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
 from isaaclab_tasks.utils import PresetCfg
 
+from cyclotron import hardware_model
 from cyclotron.assets.robots.asimov_1 import (
     ASIMOV_1_ACTION_SCALE,
     ASIMOV_1_JOINT_NAMES,
@@ -95,6 +96,11 @@ def _slot_cfg(names: tuple[str, ...]) -> SceneEntityCfg:
 
 def _feet_cfg() -> SceneEntityCfg:
     return SceneEntityCfg("robot", body_names=list(FEET_BODIES), preserve_order=True)
+
+
+def _imu_params() -> dict:
+    # The IMU's body and its orientation there: the urdf's imu_link, set by apply_hardware_model.
+    return {"asset_cfg": SceneEntityCfg("robot"), "mounting": None}
 
 
 # Physics
@@ -226,13 +232,13 @@ class ObservationsCfg:
 
         base_ang_vel = ObsTerm(
             func=mdp.delayed_obs,
-            params={"quantity": "base_ang_vel", "min_lag": 0, "max_lag": 1},
+            params={"quantity": "imu_ang_vel", "min_lag": 0, "max_lag": 1, **_imu_params()},
             noise=Unoise(n_min=-0.01, n_max=0.01),
             scale=0.25,
         )
         projected_gravity = ObsTerm(
             func=mdp.delayed_obs,
-            params={"quantity": "projected_gravity", "min_lag": 0, "max_lag": 2},
+            params={"quantity": "imu_projected_gravity", "min_lag": 0, "max_lag": 2, **_imu_params()},
             noise=Unoise(n_min=-0.02, n_max=0.02),
         )
         command = ObsTerm(func=mdp.generated_commands, params={"command_name": "twist"})
@@ -281,8 +287,8 @@ class ObservationsCfg:
     @configclass
     class CriticCfg(ObsGroup):
 
-        base_ang_vel = ObsTerm(func=mdp.base_ang_vel, scale=0.25)
-        projected_gravity = ObsTerm(func=mdp.projected_gravity)
+        base_ang_vel = ObsTerm(func=mdp.imu_ang_vel, params=_imu_params(), scale=0.25)
+        projected_gravity = ObsTerm(func=mdp.imu_projected_gravity, params=_imu_params())
         command = ObsTerm(func=mdp.generated_commands, params={"command_name": "twist"})
         joint_pos_slot01 = ObsTerm(
             func=mdp.joint_pos_rel, params={"asset_cfg": _slot_cfg(SLOT_0_1)}, scale=1.0
@@ -304,7 +310,7 @@ class ObservationsCfg:
         )
         actions = ObsTerm(func=mdp.last_action)
         base_lin_vel = ObsTerm(func=mdp.base_lin_vel)
-        foot_height = ObsTerm(func=mdp.foot_height, params={"asset_cfg": _feet_cfg()})
+        foot_height = ObsTerm(func=mdp.foot_height, params={"asset_cfg": _feet_cfg(), "soles": None})
         foot_air_time = ObsTerm(
             func=mdp.foot_air_time, params={"sensor_name": "feet_contact"}
         )
@@ -486,6 +492,7 @@ class RewardsCfg:
             "command_name": "twist",
             "command_threshold": 0.05,
             "asset_cfg": _feet_cfg(),
+            "soles": None,
         },
     )
     foot_swing_height = RewTerm(
@@ -497,6 +504,7 @@ class RewardsCfg:
             "command_name": "twist",
             "command_threshold": 0.05,
             "asset_cfg": _feet_cfg(),
+            "soles": None,
         },
     )
     foot_slip = RewTerm(
@@ -507,6 +515,7 @@ class RewardsCfg:
             "command_name": "twist",
             "command_threshold": 0.05,
             "asset_cfg": _feet_cfg(),
+            "soles": None,
         },
     )
     feet_orientation = RewTerm(
@@ -602,12 +611,32 @@ class Asimov1VelocityEnvCfg(ManagerBasedRLEnvCfg):
         # Isaac Lab's own actuator models: the native ones give every environment the maximum delay, not one drawn
         # between the actuators' min_delay and max_delay.
         self.sim.use_newton_actuators = False
+        self.apply_hardware_model()
 
     def apply_hardware_model(self):
-        """Fill the robot's hardware parameters in from the robot model its urdf belongs to (``motors.yaml``, the
-        urdf's kinematics). The scripts call it last before building the environment, after anything that changes the
-        urdf (a Hydra override, the run's own model at ``--play`` and ``--export``)."""
-        apply_hardware_model(self.scene.robot)
+        """Fill the robot's hardware parameters in from the robot model its urdf belongs to: the actuators' armature
+        and friction (``motors.yaml``), the spawn height, and, for every observation and reward term that has them,
+        where the IMU is (``asset_cfg`` and ``mounting``: the urdf's ``imu_link``) and each foot's sole point
+        (``soles``, from the foot's collision geometry). ``__post_init__`` calls it; the scripts call it again last
+        before building the environment, after anything that changes the urdf (a Hydra override, the run's own model at
+        ``--play`` and ``--export``)."""
+        robot = apply_hardware_model(self.scene.robot)
+        urdf = robot.spawn.asset_path
+        imu_body, mounting = hardware_model.imu_mount(urdf)
+        terms = [
+            term
+            for group in vars(self.observations).values()
+            if isinstance(group, ObsGroup)
+            for term in vars(group).values()
+            if isinstance(term, ObsTerm)
+        ] + [term for term in vars(self.rewards).values() if isinstance(term, RewTerm)]
+        for term in terms:
+            params = term.params or {}
+            if "mounting" in params:
+                params["asset_cfg"] = SceneEntityCfg("robot", body_names=[imu_body])
+                params["mounting"] = tuple(mounting)
+            if "soles" in params:
+                params["soles"] = [hardware_model.sole_point(urdf, body) for body in params["asset_cfg"].body_names]
 
 
 @configclass

@@ -323,6 +323,69 @@ def lowest_point(urdf: str, joint_pos: dict[str, float], links) -> float:
     return lowest
 
 
+def _quat_xyzw(r) -> tuple[float, float, float, float]:
+    """The unit quaternion (x, y, z, w), Isaac Lab 3's order, of the rotation matrix ``r``, with w >= 0."""
+    trace = r[0][0] + r[1][1] + r[2][2]
+    if trace > 0.0:
+        s = 2.0 * math.sqrt(trace + 1.0)
+        q = ((r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, 0.25 * s)
+    elif r[0][0] > r[1][1] and r[0][0] > r[2][2]:
+        s = 2.0 * math.sqrt(1.0 + r[0][0] - r[1][1] - r[2][2])
+        q = (0.25 * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s)
+    elif r[1][1] > r[2][2]:
+        s = 2.0 * math.sqrt(1.0 + r[1][1] - r[0][0] - r[2][2])
+        q = ((r[0][1] + r[1][0]) / s, 0.25 * s, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s)
+    else:
+        s = 2.0 * math.sqrt(1.0 + r[2][2] - r[0][0] - r[1][1])
+        q = ((r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25 * s, (r[1][0] - r[0][1]) / s)
+    return tuple(-v for v in q) if q[3] < 0 else q
+
+
+def imu_mount(urdf: str, imu_link: str = "imu_link") -> tuple[str, tuple[float, float, float, float]]:
+    """Where the IMU sits: the link it is rigidly attached to (``imu_link`` and the links fixed joints weld it to are
+    merged into that one in simulation) and the IMU frame's orientation in that link's frame, as a quaternion
+    (x, y, z, w). Raises ``HardwareModelError`` when the urdf has no ``imu_link``."""
+    root = ElementTree.parse(urdf).getroot()
+    joint_of = {j.find("child").get("link"): j for j in root.findall("joint")}
+    if imu_link not in {link.get("name") for link in root.findall("link")}:
+        raise HardwareModelError(f"{urdf} has no link {imu_link}: the IMU's mounting comes from the urdf")
+    link, rotation = imu_link, _rpy(0.0, 0.0, 0.0)
+    while link in joint_of and joint_of[link].get("type") == "fixed":
+        joint = joint_of[link]
+        origin = _origin_transform(joint)
+        rotation = _matmul([row[:3] for row in origin[:3]], rotation)
+        link = joint.find("parent").get("link")
+    return link, _quat_xyzw(rotation)
+
+
+def sole_point(urdf: str, link: str) -> tuple[float, float, float]:
+    """The middle of a foot's sole, in ``link``'s frame: the centre in x and y of its collision geometry's bounding box,
+    on the box's bottom face (as asimov-1's MuJoCo model places its foot sites)."""
+    root = ElementTree.parse(urdf).getroot()
+    element = next((e for e in root.findall("link") if e.get("name") == link), None)
+    if element is None or not element.findall("collision"):
+        raise HardwareModelError(f"{urdf}: link {link} has no collision geometry to find its sole from")
+    points = []
+    for collision in element.findall("collision"):
+        pose = _origin_transform(collision)
+        shape = collision.find("geometry")[0]
+        if shape.tag == "box":
+            half = [float(v) / 2.0 for v in shape.get("size").split()]
+        elif shape.tag == "sphere":
+            half = [float(shape.get("radius"))] * 3
+        else:
+            raise HardwareModelError(
+                f"{urdf}: link {link} has {shape.tag} collision geometry; only boxes and spheres are supported for"
+                " the sole"
+            )
+        for signs in itertools.product((-1.0, 1.0), repeat=3):
+            corner = [s * h for s, h in zip(signs, half)]
+            points.append([sum(pose[i][k] * corner[k] for k in range(3)) + pose[i][3] for i in range(3)])
+    lo = [min(p[i] for p in points) for i in range(3)]
+    hi = [max(p[i] for p in points) for i in range(3)]
+    return ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2])
+
+
 # --- applying to a config
 
 

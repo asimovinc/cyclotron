@@ -7,7 +7,6 @@ __all__ = [
     "HeadingHoldVelocityCommand",
     "HeadingHoldVelocityCommandCfg",
     "randomize_joint_default_pos",
-    "FOOT_SITE_OFFSET",
     "foot_pos_w",
     "foot_vel_w",
     "foot_height",
@@ -15,6 +14,8 @@ __all__ = [
     "foot_contact",
     "foot_contact_forces",
     "delayed_obs",
+    "imu_ang_vel",
+    "imu_projected_gravity",
     "CONTACT_FORCE_THRESHOLD",
     "FIRST_CONTACT_TOL",
     "track_linear_velocity",
@@ -42,7 +43,6 @@ from isaaclab.envs.mdp import *
 from .commands import HeadingHoldVelocityCommand, HeadingHoldVelocityCommandCfg
 from .events import randomize_joint_default_pos
 from .observations import (
-    FOOT_SITE_OFFSET,
     delayed_obs,
     foot_air_time,
     foot_contact,
@@ -50,6 +50,8 @@ from .observations import (
     foot_height,
     foot_pos_w,
     foot_vel_w,
+    imu_ang_vel,
+    imu_projected_gravity,
 )
 from .rewards import (
     CONTACT_FORCE_THRESHOLD,

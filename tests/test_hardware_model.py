@@ -178,3 +178,46 @@ def test_joint_values_resolve_like_isaac_lab():
     assert hm.resolve_joint_values({"a_.*": 1.0, "b": 2.0}, ["a_x", "b", "c"]) == {"a_x": 1.0, "b": 2.0, "c": 0.0}
     with pytest.raises(hm.HardwareModelError, match="more than one"):
         hm.resolve_joint_values({"a.*": 1.0, ".*x": 2.0}, ["a_x"])
+
+
+IMU_URDF = """\
+<robot name="imu">
+  <link name="pelvis"/>
+  <link name="torso"/>
+  <link name="board"/>
+  <link name="imu_link"/>
+  <link name="foot">
+    <collision><origin xyz="-0.03 0 -0.02"/><geometry><box size="0.02 0.04 0.02"/></geometry></collision>
+    <collision><origin xyz="0.1 0 -0.02"/><geometry><box size="0.04 0.06 0.02"/></geometry></collision>
+  </link>
+  <joint name="waist" type="revolute">
+    <parent link="pelvis"/><child link="torso"/><axis xyz="0 0 1"/>
+    <limit lower="-1" upper="1" effort="1" velocity="1"/>
+  </joint>
+  <joint name="board_joint" type="fixed">
+    <origin xyz="0 0 0.1" rpy="0 0 1.5707963267948966"/><parent link="torso"/><child link="board"/>
+  </joint>
+  <joint name="imu_joint" type="fixed">
+    <origin xyz="0 0 0.01"/><parent link="board"/><child link="imu_link"/>
+  </joint>
+  <joint name="ankle" type="fixed"><parent link="pelvis"/><child link="foot"/></joint>
+</robot>
+"""
+
+
+def test_imu_mount_is_the_moving_link_its_fixed_joints_weld_it_to(tmp_path):
+    urdf = _model(tmp_path, urdf=IMU_URDF)
+    body, (x, y, z, w) = hm.imu_mount(urdf)
+    # Merged through board into torso, turned 90 degrees about z there.
+    assert body == "torso"
+    assert (x, y, z, w) == pytest.approx((0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)))
+    with pytest.raises(hm.HardwareModelError, match="no link imu_link"):
+        hm.imu_mount(_model(tmp_path, urdf=URDF))
+
+
+def test_sole_point_is_the_bottom_centre_of_the_foot_collision_boxes(tmp_path):
+    urdf = _model(tmp_path, urdf=IMU_URDF)
+    # Boxes span x -0.04..0.12, y -0.03..0.03, bottom at z -0.03.
+    assert hm.sole_point(urdf, "foot") == pytest.approx((0.04, 0.0, -0.03))
+    with pytest.raises(hm.HardwareModelError, match="no collision geometry"):
+        hm.sole_point(urdf, "torso")

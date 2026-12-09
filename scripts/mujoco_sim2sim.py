@@ -362,7 +362,10 @@ class Sim2Sim:
             elif func in ("joint_pos_rel", "joint_vel_rel"):
                 jn = params["asset_cfg"]["joint_names"]
                 spec["idx"] = np.array([self.joints.index(j) for j in jn])
-            elif func not in ("generated_commands", "last_action", "base_ang_vel", "projected_gravity"):
+            elif func not in (
+                "generated_commands", "last_action", "base_ang_vel", "projected_gravity", "imu_ang_vel",
+                "imu_projected_gravity",
+            ):
                 raise SystemExit(f"Observation term {name}: {func} is not supported by this script.")
             self.obs_terms.append(spec)
         self.root_id = self.m.joint(0).id  # the free joint
@@ -416,6 +419,12 @@ class Sim2Sim:
 
     def quantity(self, name: str) -> np.ndarray:
         quat = self.d.qpos[3:7]
+        # The IMU where the robot model mounts it: the MJCF's imu site, with its gyro and orientation sensors (built
+        # from the urdf's imu_link). Runs from before cyclotron read the IMU from the urdf read the root's.
+        if name == "imu_ang_vel":
+            return self.d.sensor("imu_ang_vel").data.copy()
+        if name == "imu_projected_gravity":
+            return quat_rotate_inverse(self.d.sensor("imu_quat").data.copy(), np.array([0.0, 0.0, -1.0]))
         if name == "base_ang_vel":
             return self.d.qvel[3:6].copy()  # free joint angular velocity is in the body (root) frame
         if name == "projected_gravity":
@@ -436,7 +445,7 @@ class Sim2Sim:
                     t["buf"] = np.roll(t["buf"], 1, axis=0)
                     t["buf"][0] = v
                 v = t["buf"][t["lag"]]
-            elif f in ("base_ang_vel", "projected_gravity"):
+            elif f in ("base_ang_vel", "projected_gravity", "imu_ang_vel", "imu_projected_gravity"):
                 v = self.quantity(f)
             elif f == "generated_commands":
                 v = self.cmd
