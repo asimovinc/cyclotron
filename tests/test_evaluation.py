@@ -508,10 +508,14 @@ def test_child_args_are_local_and_headless(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("moved", [True, False])
-def test_moving_the_harness_pin_also_moves_its_robot_model(monkeypatch, moved):
+def test_moving_the_harness_pin_also_moves_its_robot_model(monkeypatch, tmp_path, moved):
     from cyclotron.evaluation.harnesses import hpv
 
     harness = HPV(ROOT)
+    # An HPV checkout that exists (a first one is cloned instead), whatever this repository's submodule holds.
+    harness.path = tmp_path / HPV.name
+    harness.path.mkdir()
+    (harness.path / "package.json").write_text("{}")
     monkeypatch.setattr(harness, "pin", lambda: SHA)
     monkeypatch.setattr(harness, "checkout", lambda: {"commit": "b" * 40 if moved else SHA, "dirty": False})
     monkeypatch.setattr(hpv.subprocess, "check_output", lambda *a, **kw: "22.0.0")
