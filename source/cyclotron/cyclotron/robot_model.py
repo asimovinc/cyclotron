@@ -30,8 +30,8 @@ import tempfile
 import urllib.parse
 
 from cyclotron.code_state import _sha256, _short, training_robot_model
+from cyclotron.hardware_model import MODEL_DIR_VARIABLE
 
-MODEL_DIR_VARIABLE = "ASIMOV_1_MODEL_DIR"
 # The Hydra override that names the urdf to load (``--play``); given, that urdf is loaded as it is.
 ASSET_PATH_OVERRIDE = "env.scene.robot.spawn.asset_path"
 # Where a run's recorded repository (owner/name of its origin remote) is fetched from.
@@ -77,7 +77,8 @@ def cache_dir() -> str:
 
 
 def _model_folder(urdf_filepath: str) -> str:
-    # sim-model/urdf/asimov_1.urdf -> sim-model: the folder ASIMOV_1_MODEL_DIR names, with the meshes the urdf loads.
+    # sim-model/urdf/asimov_1_25dof.urdf -> sim-model: the folder ASIMOV_1_MODEL_DIR names, with the meshes the urdf
+    # loads and its motors.yaml.
     return posixpath.dirname(posixpath.dirname(urdf_filepath))
 
 

@@ -340,6 +340,8 @@ def export(simulation: contextlib.ExitStack):
     robot_loaded, robot_note = load_training_robot_model(env_cfg, run_dir, log)
     if robot_loaded:
         log(f"[INFO] {robot_loaded}")
+    # The hardware parameters of the robot model just chosen (its motors.yaml and kinematics).
+    env_cfg.apply_hardware_model()
 
     simulation.enter_context(launch_simulation(env_cfg, args_cli))
     env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=True)

@@ -23,9 +23,13 @@ from isaaclab.actuators import DelayedPDActuator, DelayedPDActuatorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.types import ArticulationActions
 
-from .asimov_1_ankle_kinematics import motor_angles_and_jacobian
+from cyclotron.hardware_model import HardwareModelError
+
+from .asimov_1_ankle_kinematics import ANKLE_PITCH_TO_ROLL, KNEE_TO_ANKLE_PITCH, motor_angles_and_jacobian
 
 _SIDES = ("left", "right")
+# How far (m) a urdf's ankle joint origin may be from the linkage model's.
+_ORIGIN_TOLERANCE = 1.0e-4
 
 
 class ParallelAnkleActuator(DelayedPDActuator):
@@ -100,6 +104,27 @@ class ParallelAnkleActuatorCfg(DelayedPDActuatorCfg):
     """
 
     class_type: type = ParallelAnkleActuator
+
+    def check_hardware(self, joints: dict) -> None:
+        """Raise ``HardwareModelError`` unless the urdf's ankle joints (``hardware_model.Joint`` by name) sit where the
+        linkage model was fitted: its geometry is only valid for those origins."""
+        expected = {"knee": KNEE_TO_ANKLE_PITCH, "ankle_pitch": ANKLE_PITCH_TO_ROLL}
+        problems = []
+        for side in _SIDES:
+            mirror = (1.0, -1.0 if side == "right" else 1.0, 1.0)
+            for parent, joint in (("knee", "ankle_pitch"), ("ankle_pitch", "ankle_roll")):
+                name = f"{side}_{joint}_joint"
+                if name not in joints:
+                    problems.append(f"no {name}")
+                    continue
+                want = tuple(m * v for m, v in zip(mirror, expected[parent]))
+                if any(abs(a - b) > _ORIGIN_TOLERANCE for a, b in zip(joints[name].xyz, want)):
+                    problems.append(f"{name} origin {joints[name].xyz}, the linkage model's {want}")
+        if problems:
+            raise HardwareModelError(
+                "the parallel-ankle linkage model (asimov_1_ankle_kinematics.py) doesn't fit this urdf: "
+                + "; ".join(problems)
+            )
 
     pitch_target_limit: float = 0.35
     """Joint pitch target clamp (rad), as the firmware applies it."""

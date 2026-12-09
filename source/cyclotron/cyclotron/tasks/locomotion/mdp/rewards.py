@@ -91,12 +91,14 @@ def heading_drift(
 def ankle_roll_overuse(
     env: ManagerBasedRLEnv,
     free_range: float,
-    joint_limit: float,
     asset_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
-    """Penalize ankle roll motion near the mechanical limit."""
+    """Penalize ankle roll motion near the mechanical limit: the joint's position limit in the robot model, on the
+    side the joint is on."""
     asset: Articulation = env.scene[asset_cfg.name]
     ankle_roll = asset.data.joint_pos.torch[:, asset_cfg.joint_ids]
+    limits = asset.data.joint_pos_limits.torch[:, asset_cfg.joint_ids]
+    joint_limit = torch.where(ankle_roll >= 0.0, limits[..., 1], -limits[..., 0])
     excess = torch.clamp(torch.abs(ankle_roll) - free_range, min=0.0)
     return torch.sum(torch.square(excess / (joint_limit - free_range)), dim=1)
 

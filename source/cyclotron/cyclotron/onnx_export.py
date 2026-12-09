@@ -86,6 +86,7 @@ def deploy_metadata(
             "repo": robot_model.get("repo"),
             "urdf_filepath": robot_model.get("urdf_filepath"),
             "sha256": robot_model.get("sha256"),
+            "motors_sha256": robot_model.get("motors_sha256"),
             "commit": robot_model.get("commit"),
         }
         metadata.update({f"robot_model_{key}": value for key, value in fields.items() if value})

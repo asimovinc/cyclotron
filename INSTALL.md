@@ -148,13 +148,39 @@ After a pull that moves the pinned commit, update the checkout, which stays
 sparse, with `git submodule update third_party/asimov-1`; until then training
 uses the model checked out before.
 
-To use a robot model stored elsewhere, set `ASIMOV_1_MODEL_DIR` to a
-`sim-model` directory containing `urdf/asimov_1.urdf`. This is also needed
-for non-editable installs, since the default path is resolved relative to
-this repository's checkout:
+The robot model is the only source of the robot's hardware parameters;
+cyclotron holds none (see `source/cyclotron/cyclotron/hardware_model.py`). A
+model folder holds:
+
+| File | What training takes from it |
+|---|---|
+| `urdf/asimov_1_25dof.urdf` | links, inertia, joint position/effort/velocity limits, and each actuated joint's motor (`<joint ... motor="EC-A4310-P2-36">`); the spawn height, from the kinematics and the foot collision geometry at the default pose |
+| `motors.yaml` | each motor's armature and Coulomb friction, written into the actuator groups per joint |
+| meshes | as the urdf names them |
+
+Training stops with a message naming the problem when an actuated joint names
+no motor, `motors.yaml` doesn't list a motor or a spec, an actuator group sets
+a joint limit (the urdf's are used), a joint has no actuator group, or the
+urdf's ankle joints don't sit where the parallel-ankle linkage model was
+fitted. PD gains, delays and the default pose are the controller and training
+choices, and stay in cyclotron.
+
+To use a robot model stored elsewhere, set `ASIMOV_1_MODEL_DIR` to a model
+folder holding `urdf/asimov_1_25dof.urdf` and `motors.yaml`. This is also
+needed for non-editable installs, since the default path is resolved relative
+to this repository's checkout:
 
 ```bash
 export ASIMOV_1_MODEL_DIR=/path/to/asimov-1/sim-model
+```
+
+Until asimov-1 publishes `motors.yaml`, train on the hardware repository's
+model directly. Its 25-DOF urdf is built from the stored 27-DOF one, so it is
+an untracked file and the run records the hardware commit as dirty:
+
+```bash
+python3 /path/to/hardware/projects/asimov-1/sim/derive_25dof.py
+export ASIMOV_1_MODEL_DIR=/path/to/hardware/projects/asimov-1/sim
 ```
 
 Without it, `--export` and `--play` load the robot model each run was trained

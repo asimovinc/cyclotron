@@ -137,7 +137,8 @@ def test_robot_model_records_its_path_commit_and_whether_the_model_repository_is
     env = {"scene": {"robot": {"spawn": {"asset_path": str(urdf)}}}}
 
     robot = record_code_state(env)["robot_model"]
-    assert set(robot) == {"name", "repo", "urdf_filepath", "sha256", "commit", "dirty"}
+    assert set(robot) == {"name", "repo", "urdf_filepath", "sha256", "motors_sha256", "commit", "dirty"}
+    assert robot["motors_sha256"] is None
     assert robot["name"] == "asimov_1"
     # The path from the repository's root, and the repository it belongs to, without credentials.
     assert robot["urdf_filepath"] == "sim-model/urdf/asimov_1.urdf" and robot["repo"] == "menloresearch/asimov-1"
@@ -148,6 +149,17 @@ def test_robot_model_records_its_path_commit_and_whether_the_model_repository_is
     # A mesh next to the urdf changed: the commit alone isn't the model.
     (tmp_path / "sim-model" / "assets" / "leg.STL").write_text("edited")
     assert record_code_state(env)["robot_model"]["dirty"] is True
+
+    # The model's motors.yaml is recorded by its sha256.
+    (tmp_path / "sim-model" / "motors.yaml").write_text("motors: {}")
+    assert record_code_state(env)["robot_model"]["motors_sha256"] == hashlib.sha256(b"motors: {}").hexdigest()
+
+    # A urdf built from a tracked one and never added: the repository's commit, its path there, and dirty.
+    built = tmp_path / "sim-model" / "urdf" / "asimov_1_25dof.urdf"
+    built.write_text('<robot name="asimov_1"/>')
+    robot = record_code_state({"scene": {"robot": {"spawn": {"asset_path": str(built)}}}})["robot_model"]
+    assert robot["urdf_filepath"] == "sim-model/urdf/asimov_1_25dof.urdf" and robot["repo"] == "menloresearch/asimov-1"
+    assert robot["commit"] == git("rev-parse", "HEAD").strip() and robot["dirty"] is True
 
 
 def test_robot_model_outside_git_has_only_its_file_name_and_hash(tmp_path):

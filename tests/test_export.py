@@ -250,6 +250,8 @@ def test_deploy_metadata_names_the_robot_model_the_run_was_trained_with():
     assert read["robot_model_repo"] == "menloresearch/asimov-1"
     assert read["robot_model_urdf_filepath"] == "sim-model/urdf/asimov_1.urdf"
     assert read["robot_model_sha256"] == "abc"
+    assert "robot_model_motors_sha256" not in read
+    assert sample_metadata(robot_model={**robot, "motors_sha256": "def"})["robot_model_motors_sha256"] == "def"
     assert read["robot_model_commit"] == "732cc60"
     assert read["robot_model_dirty"] == "false"
     assert sample_metadata(robot_model={**robot, "dirty": True})["robot_model_dirty"] == "true"

@@ -145,6 +145,9 @@ def train(env_cfg, agent_cfg):
 
     env_cfg.log_dir = log_dir
     apply_video_recording(env_cfg, log_dir, args_cli)
+    # The hardware parameters of the robot model the config loads (its motors.yaml and kinematics), also when a Hydra
+    # override names another urdf.
+    env_cfg.apply_hardware_model()
 
     env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=True)
 

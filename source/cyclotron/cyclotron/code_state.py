@@ -4,7 +4,8 @@ Training writes ``params/code_state.yaml`` with only what those checks use, plus
 
 - ``cyclotron``: the git commit, branch, remote and dirty flag of the package, to name the code to check out;
 - ``isaaclab_commit`` and ``packages`` (installed versions), for the record;
-- ``robot_model``: the robot model's name, repository, urdf path, sha256, commit and dirty flag;
+- ``robot_model``: the robot model's name, repository, urdf path, sha256 of the urdf and of its ``motors.yaml``,
+  commit and dirty flag;
 - ``actor_code``: the sha256 of the modules behind the network the run deploys;
 - ``policy_io``: the joints, gains and offsets the policy's inputs and outputs resolve to (``policy_io``);
 - ``run_configs``: the sha256 of the ``env.yaml`` and ``agent.yaml`` written next to it, so editing them shows.
@@ -25,6 +26,7 @@ from xml.etree import ElementTree
 
 import yaml
 
+from cyclotron.hardware_model import motors_path
 from cyclotron.policy_io import policy_io_differences
 from cyclotron.run_config import (
     RUN_CONFIGS,
@@ -120,20 +122,35 @@ def _robot_model_record(robot: str) -> dict:
     """The robot model, and where to find it again: the robot's name from the urdf, the model repository
     (``owner/name`` of its origin remote), the urdf's path from that repository's root, its sha256, the repository's
     commit, and whether the repository had uncommitted changes (the commit alone isn't the model then). When git
-    doesn't track the urdf, the path is just its file name and the repository fields are None."""
+    doesn't track the urdf but it sits in a repository (a urdf built from a tracked one), the record names that
+    repository's commit, marked dirty. Outside any repository, the path is just its file name and the repository fields
+    are None. ``motors_sha256`` is the sha256 of the model's ``motors.yaml``, None when it has none."""
     folder, name = os.path.split(robot)
     git = _git_state(robot)
     tracked = git["commit"] is not None
-    # The whole repository, not just the urdf folder: the meshes the urdf loads sit next to it. None when git
-    # status failed: unknown, not clean.
-    status = _git(folder, "status", "--porcelain", "--", ":/") if tracked else None
+    commit, remote, path = git["commit"], git["remote"], name
+    if tracked:
+        path = _git(folder, "ls-files", "--full-name", "--", name)
+        # The whole repository, not just the urdf folder: the meshes the urdf loads sit next to it. None when git
+        # status failed: unknown, not clean.
+        status = _git(folder, "status", "--porcelain", "--", ":/")
+        dirty = None if status is None else bool(status)
+    elif (commit := _git(folder, "rev-parse", "HEAD")) is not None:
+        remote = _without_credentials(_git(folder, "remote", "get-url", "origin"))
+        path = (_git(folder, "rev-parse", "--show-prefix") or "") + name
+        # The commit doesn't hold the urdf, so it alone isn't the model.
+        dirty = True
+    else:
+        dirty = None
+    motors = motors_path(robot)
     return {
         "name": _urdf_robot_name(robot),
-        "repo": _repository_name(git["remote"]),
-        "urdf_filepath": _git(folder, "ls-files", "--full-name", "--", name) if tracked else name,
+        "repo": _repository_name(remote),
+        "urdf_filepath": path,
         "sha256": _sha256(robot),
-        "commit": git["commit"],
-        "dirty": None if status is None else bool(status),
+        "motors_sha256": _sha256(motors) if os.path.isfile(motors) else None,
+        "commit": commit,
+        "dirty": dirty,
     }
 
 

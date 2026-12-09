@@ -13,8 +13,10 @@ Lab and not here points at a physics (contact, solver, model) difference rather 
   ``ParallelAnkleActuator``: a PD on the joint-space errors whose gains follow the nonlinear linkage
   (``tau_j = J^T clip(K_m J e + D_m J de)``, i.e. joint gains ``J^T K_m J``), so the joint impedance changes with the
   pose every physics step, exactly as cyclotron/assets/robots/asimov_1_ankle_actuator.py computes it,
-* joint armature and Coulomb friction (``frictionloss``) from the actuator config, which overrides the model's in
-  Isaac Lab too.
+* joint armature and Coulomb friction (``frictionloss``) from the actuator config (the robot model's motors.yaml), which
+  overrides the model's in Isaac Lab too; torque limits the actuator config leaves unset are the MJCF's joint
+  ``actuatorfrcrange`` (the urdf's effort limits), as Isaac Lab takes the urdf's,
+* joints the policy doesn't drive (the neck) held at their default pose by their actuator group, as in Isaac Lab.
 
 Usage:
     python scripts/mujoco_sim2sim.py <run folder | exported/model_N folder | policy.onnx>
@@ -40,7 +42,9 @@ import numpy as np
 import yaml
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_XML = os.path.join(REPO, "third_party/asimov-1/sim-model/xmls/asimov_1.xml")
+# The robot model folder, as cyclotron.hardware_model finds it: ASIMOV_1_MODEL_DIR, else the asimov-1 submodule's.
+MODEL_DIR = os.path.expanduser(os.environ.get("ASIMOV_1_MODEL_DIR", os.path.join(REPO, "third_party/asimov-1/sim-model")))
+DEFAULT_XML = os.path.join(MODEL_DIR, "xmls", "asimov_1_25dof.xml")
 KINEMATICS = os.path.join(REPO, "source/cyclotron/cyclotron/assets/robots/asimov_1_ankle_kinematics.py")
 SIDES = ("left", "right")
 
@@ -139,14 +143,17 @@ class DelayBuffer:
 
 
 class DelayedPD:
-    def __init__(self, cfg: dict, idx: np.ndarray, names: list[str], rng: np.random.Generator, fixed_delay):
+    def __init__(
+        self, cfg: dict, idx: np.ndarray, names: list[str], rng: np.random.Generator, fixed_delay, model_limit: np.ndarray
+    ):
         self.idx = idx
         self.kp = per_joint(cfg["stiffness"], names, "stiffness")
         self.kd = per_joint(cfg["damping"], names, "damping")
         limit = cfg.get("actuator_effort_limit")
         if limit is None:  # Isaac Lab 2.x name
             limit = cfg.get("effort_limit")
-        self.limit = per_joint(limit if limit is not None else 1e9, names, "actuator_effort_limit")
+        # Unset, Isaac Lab clips to the urdf's effort limit: the model's actuatorfrcrange.
+        self.limit = model_limit if limit is None else per_joint(limit, names, "actuator_effort_limit")
         self.min_delay, self.max_delay = int(cfg.get("min_delay") or 0), int(cfg.get("max_delay") or 0)
         self.rng, self.fixed_delay = rng, fixed_delay
         self.reset()
@@ -165,8 +172,8 @@ class DelayedPD:
 class ParallelAnkle(DelayedPD):
     """cyclotron's ParallelAnkleActuator: joint-space PD with pose-dependent gains J^T K_m J."""
 
-    def __init__(self, cfg, idx, names, rng, fixed_delay, kin):
-        super().__init__(cfg, idx, names, rng, fixed_delay)
+    def __init__(self, cfg, idx, names, rng, fixed_delay, model_limit, kin):
+        super().__init__(cfg, idx, names, rng, fixed_delay, model_limit)
         import torch
 
         self.torch, self.kin = torch, kin
@@ -202,12 +209,11 @@ class ParallelAnkle(DelayedPD):
 
 
 # The Asimov-1 ankles as the firmware drives them: each motor's own PD (27.5 / 1.25), i.e. a joint-space PD with the
-# pose-dependent gains J^T K_m J, clipped per joint like the training config.
+# pose-dependent gains J^T K_m J, clipped per joint to the model's (the urdf's) effort limits.
 FIRMWARE_ANKLE = {
     "class_type": "cyclotron.assets.robots.asimov_1_ankle_actuator:ParallelAnkleActuator",
     "joint_names_expr": [".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
     "stiffness": 27.5, "damping": 1.25,
-    "actuator_effort_limit": {".*_ankle_pitch_joint": 72.0, ".*_ankle_roll_joint": 28.0},
     "pitch_target_limit": 0.35, "roll_target_limit": 0.09,
 }
 
@@ -219,15 +225,16 @@ def override_ankles(groups: dict, mode: str) -> dict:
     is_ankle = lambda c: any("ankle" in e for e in c["joint_names_expr"])  # noqa: E731
     ankle = [c for c in groups.values() if is_ankle(c)]
     keep = {k: c for k, c in groups.items() if not is_ankle(c)}
-    shared = {k: ankle[0].get(k) for k in ("min_delay", "max_delay", "friction")}
-    # armature: the run's per-joint value, which the firmware doesn't change
+    shared = {k: ankle[0].get(k) for k in ("min_delay", "max_delay")}
+    # armature and friction: the run's per-joint values (the robot model's), which the firmware doesn't change
     joints = [f"{s}_ankle_{j}_joint" for s in SIDES for j in ("pitch", "roll")]
-    arm = {}
+    per = {"armature": {}, "friction": {}}
     for c in ankle:
         names = match_joints(c["joint_names_expr"], joints)
-        vals = per_joint(c.get("armature"), names, "armature")
-        arm.update({re.escape(n): float(v) for n, v in zip(names, vals)})
-    keep["ankle"] = {**FIRMWARE_ANKLE, **shared, "armature": arm}
+        for key, out in per.items():
+            vals = per_joint(c.get(key), names, key)
+            out.update({re.escape(n): float(v) for n, v in zip(names, vals) if not np.isnan(v)})
+    keep["ankle"] = {**FIRMWARE_ANKLE, **shared, **{k: v or None for k, v in per.items()}}
     print("[INFO] ankles: the firmware's ankle control instead of the run's actuator config")
     return keep
 
@@ -276,13 +283,20 @@ class Sim2Sim:
         n = len(self.joints)
         self.qadr = np.array([self.m.jnt_qposadr[self.m.joint(j).id] for j in self.joints])
         self.vadr = np.array([self.m.jnt_dofadr[self.m.joint(j).id] for j in self.joints])
+        # Every joint an actuator drives: the policy's first, in action order, then the model's other hinges (the
+        # neck), which their actuator groups hold at the default pose.
+        hinges = [self.m.joint(i).name for i in range(self.m.njnt) if self.m.jnt_type[i] == mujoco.mjtJoint.mjJNT_HINGE]
+        self.all_joints = self.joints + [j for j in hinges if j not in self.joints]
+        self.all_qadr = np.array([self.m.jnt_qposadr[self.m.joint(j).id] for j in self.all_joints])
+        self.all_vadr = np.array([self.m.jnt_dofadr[self.m.joint(j).id] for j in self.all_joints])
         robot = env["scene"]["robot"]
-        self.default_q = np.zeros(n)
-        for i, j in enumerate(self.joints):
+        self.all_default_q = np.zeros(len(self.all_joints))
+        for i, j in enumerate(self.all_joints):
             for expr, v in robot["init_state"]["joint_pos"].items():
                 if re.fullmatch(expr, j):
-                    self.default_q[i] = float(v)
+                    self.all_default_q[i] = float(v)
                     break
+        self.default_q = self.all_default_q[:n]
         self.scale = per_joint(act["scale"], self.joints, "action scale")
         self.clip_lo, self.clip_hi = np.full(n, -np.inf), np.full(n, np.inf)
         for expr, (lo, hi) in (act.get("clip") or {}).items():
@@ -301,17 +315,18 @@ class Sim2Sim:
         self.actuators, covered = [], set()
         groups = override_ankles(robot["actuators"], args.ankle)
         for group, cfg in groups.items():
-            names = match_joints(cfg["joint_names_expr"], self.joints)
-            idx = np.array([self.joints.index(x) for x in names])
+            names = match_joints(cfg["joint_names_expr"], self.all_joints)
+            idx = np.array([self.all_joints.index(x) for x in names], dtype=int)
+            model_limit = np.array([self.model_effort_limit(x) for x in names])
             cls = cfg["class_type"].split(":")[-1]
             if cls == "ParallelAnkleActuator":
                 if kin is None:
                     spec = importlib.util.spec_from_file_location("asimov_1_ankle_kinematics", KINEMATICS)
                     kin = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(kin)
-                a = ParallelAnkle(cfg, idx, names, self.rng, args.act_delay, kin)
+                a = ParallelAnkle(cfg, idx, names, self.rng, args.act_delay, model_limit, kin)
             elif cls in ("DelayedPDActuator", "IdealPDActuator"):
-                a = DelayedPD(cfg, idx, names, self.rng, args.act_delay)
+                a = DelayedPD(cfg, idx, names, self.rng, args.act_delay, model_limit)
             else:
                 raise SystemExit(f"Actuator group {group}: {cls} is not supported by this script.")
             a.name, a.cls = group, cls
@@ -327,8 +342,8 @@ class Sim2Sim:
                 if not np.isnan(fric[k]) and not args.no_joint_friction:
                     self.m.dof_frictionloss[dof] = fric[k]
                 self.m.dof_damping[dof] = 0.0
-        if covered != set(self.joints):
-            raise SystemExit(f"Joints without an actuator: {sorted(set(self.joints) - covered)}")
+        if covered != set(self.all_joints):
+            raise SystemExit(f"Joints without an actuator: {sorted(set(self.all_joints) - covered)}")
 
         # --- observation terms
         self.obs_terms = []
@@ -361,10 +376,15 @@ class Sim2Sim:
         self.describe()
 
     # ----------------------------------------------------------------------------------------------------- helpers
+    def model_effort_limit(self, joint: str) -> float:
+        """The model's torque limit of ``joint``: its actuatorfrcrange (the urdf's effort limit), else none."""
+        jid = self.m.joint(joint).id
+        return float(self.m.jnt_actfrcrange[jid][1]) if self.m.jnt_actfrclimited[jid] else np.inf
+
     def describe(self):
         print(f"[INFO] physics dt {self.sim_dt} s, decimation {self.decimation} -> policy {1 / (self.sim_dt * self.decimation):.0f} Hz")
         for a in self.actuators:
-            joint_names = [self.joints[i] for i in a.idx]
+            joint_names = [self.all_joints[i] for i in a.idx]
             print(
                 f"[INFO] actuator {a.name:15s} {a.cls:22s} delay {a.lag} phys steps"
                 f" | kp {np.unique(a.kp)} kd {np.unique(a.kd)} | {', '.join(joint_names)}"
@@ -381,11 +401,11 @@ class Sim2Sim:
         self.mj.mj_resetData(self.m, self.d)
         self.d.qpos[0:3] = self.init_pos
         self.d.qpos[3:7] = self.init_quat
-        self.d.qpos[self.qadr] = self.default_q
+        self.d.qpos[self.all_qadr] = self.all_default_q
         self.d.qvel[:] = 0.0
         self.mj.mj_forward(self.m, self.d)
         self.last_action = np.zeros(len(self.joints))
-        self.target = self.default_q.copy()
+        self.target = self.all_default_q.copy()
         for a in self.actuators:
             a.reset()
         for t in self.obs_terms:
@@ -433,15 +453,16 @@ class Sim2Sim:
         obs = self.observe()
         action = self.sess.run(None, {self.in_name: obs[None]})[0][0].astype(np.float64)
         self.last_action = action
-        self.target = np.clip(action * self.scale + self.default_q, self.clip_lo, self.clip_hi)
+        self.target = self.all_default_q.copy()
+        self.target[: len(self.joints)] = np.clip(action * self.scale + self.default_q, self.clip_lo, self.clip_hi)
         for _ in range(self.decimation):
-            q = self.d.qpos[self.qadr]
-            dq = self.d.qvel[self.vadr]
-            tau = np.zeros(len(self.joints))
+            q = self.d.qpos[self.all_qadr]
+            dq = self.d.qvel[self.all_vadr]
+            tau = np.zeros(len(self.all_joints))
             for a in self.actuators:
                 tau[a.idx] = a.torque(self.target, q, dq)
             self.d.qfrc_applied[:] = 0.0
-            self.d.qfrc_applied[self.vadr] = tau
+            self.d.qfrc_applied[self.all_vadr] = tau
             self.mj.mj_step(self.m, self.d)
 
     def base_vel_yaw(self) -> np.ndarray:

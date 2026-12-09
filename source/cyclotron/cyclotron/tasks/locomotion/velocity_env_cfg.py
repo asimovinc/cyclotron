@@ -30,6 +30,7 @@ from cyclotron.assets.robots.asimov_1 import (
     ASIMOV_1_ACTION_SCALE,
     ASIMOV_1_JOINT_NAMES,
     ASIMOV_1_DELAYED_CFG,
+    apply_hardware_model,
 )
 
 from . import mdp
@@ -526,7 +527,6 @@ class RewardsCfg:
         weight=-0.5,
         params={
             "free_range": 0.06,
-            "joint_limit": 0.1,
             "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_ankle_roll_joint"]),
         },
     )
@@ -602,6 +602,12 @@ class Asimov1VelocityEnvCfg(ManagerBasedRLEnvCfg):
         # Isaac Lab's own actuator models: the native ones give every environment the maximum delay, not one drawn
         # between the actuators' min_delay and max_delay.
         self.sim.use_newton_actuators = False
+
+    def apply_hardware_model(self):
+        """Fill the robot's hardware parameters in from the robot model its urdf belongs to (``motors.yaml``, the
+        urdf's kinematics). The scripts call it last before building the environment, after anything that changes the
+        urdf (a Hydra override, the run's own model at ``--play`` and ``--export``)."""
+        apply_hardware_model(self.scene.robot)
 
 
 @configclass
