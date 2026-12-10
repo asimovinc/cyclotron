@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from ... import hardware_model
 from ..hub import cache_root
 from ..provenance import file_manifest, git_state, write_json
 
@@ -129,6 +130,9 @@ class HPV:
                    HPV_BENCHMARKS_DIR=str(self.benchmarks), HPV_LOG_DIR=str(owned / "logs"), TMPDIR=str(temporary))
         if self.template:
             env["HPV_BENCHMARK_TEMPLATE"] = str(self.template)
+        # HPV runs the robot model training loads (the MJCF generated beside its urdf), not its own asimov-1 copy.
+        if Path(hardware_model.mjcf_path()).is_file():
+            env["HPV_ROBOT_MODEL"] = hardware_model.mjcf_path()
         # No harness operation should ever need Hub credentials or the Hub: HPV gets local paths
         # only, and should a Hub ID still reach it, it finds no saved token and no Hub to ask.
         env.pop("HF_TOKEN", None)
@@ -227,7 +231,15 @@ tasks:                          # leaderboard numbers; _v<version> is appended t
                         raise
         return folder
 
+    @staticmethod
+    def require_robot_model():
+        mjcf = hardware_model.mjcf_path()
+        if not Path(mjcf).is_file():
+            raise ValueError(f"HPV runs the robot model's MJCF, {mjcf}, which does not exist: generate it in "
+                             f"the robot model folder ({hardware_model.MODEL_DIR_VARIABLE})")
+
     def view(self, policies, benchmark, options, hub=None):
+        self.require_robot_model()
         self.template = self.write_template()
         if hub:
             # HPV's viewer refuses edits to a folder holding its Hub download record, so the pinned
@@ -240,6 +252,7 @@ tasks:                          # leaderboard numbers; _v<version> is appended t
         self.execute(["scripts/hf.mjs", *words, f"benchmark={benchmark}", *self.headless_options(options)])
 
     def run(self, policies, benchmark, output, options):
+        self.require_robot_model()
         self.execute(["scripts/benchmark.mjs", *policies, benchmark, f"out={output}", *options])
 
     def view_result(self, directory, options):

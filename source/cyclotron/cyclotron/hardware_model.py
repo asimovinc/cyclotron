@@ -109,6 +109,11 @@ def urdf_path() -> str:
     return str(model_dir() / URDF_FILEPATH)
 
 
+def mjcf_path() -> str:
+    """The MJCF generated from the urdf the robot loads (``xmls/`` in the robot model folder), for MuJoCo viewers."""
+    return str(model_dir() / "xmls" / (Path(URDF_FILEPATH).stem + ".xml"))
+
+
 def motors_path(urdf: str) -> str:
     """The ``motors.yaml`` of the robot model ``urdf`` belongs to: in its model folder, the parent of ``urdf/``."""
     return str(Path(urdf).resolve().parent.parent / MOTORS_FILENAME)

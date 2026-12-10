@@ -481,8 +481,20 @@ def test_cli_help_imports_no_training():
     assert result.returncode == 0
 
 
+def robot_model(monkeypatch, tmp_path):
+    """A robot model folder holding the MJCF generated from its urdf, as the one HPV runs."""
+    from cyclotron import hardware_model
+
+    monkeypatch.setenv(hardware_model.MODEL_DIR_VARIABLE, str(tmp_path / "model"))
+    mjcf = Path(hardware_model.mjcf_path())
+    mjcf.parent.mkdir(parents=True)
+    mjcf.write_text("<mujoco/>")
+    return mjcf
+
+
 def test_child_args_are_local_and_headless(monkeypatch, tmp_path):
     monkeypatch.setenv("CYCLOTRON_CACHE_DIR", str(tmp_path / "cache"))
+    mjcf = robot_model(monkeypatch, tmp_path)
     harness = HPV(ROOT)
     execute = Mock()
     monkeypatch.setattr(harness, "execute", execute)
@@ -505,6 +517,12 @@ def test_child_args_are_local_and_headless(monkeypatch, tmp_path):
     # Should a Hub ID reach HPV anyway, it finds no saved token and no Hub.
     assert env["HF_TOKEN_PATH"].startswith(str(tmp_path / "cache")) and not Path(env["HF_TOKEN_PATH"]).exists()
     assert env["HF_ENDPOINT"] == "http://127.0.0.1:9"
+    # HPV runs the robot model training loads, not its own asimov-1 copy, and refuses to run without it.
+    assert env["HPV_ROBOT_MODEL"] == str(mjcf)
+    mjcf.unlink()
+    assert "HPV_ROBOT_MODEL" not in harness.env()
+    with pytest.raises(ValueError, match="robot model's MJCF"):
+        harness.view([str(tmp_path / "a")], str(tmp_path / "suite"), [])
 
 
 @pytest.mark.parametrize("moved", [True, False])
@@ -572,9 +590,10 @@ def test_folder_of_runs_summary_and_errors(run_tree, capsys):
         runner.exported_runs("misc", root / "misc")
 
 
-def test_view_passes_every_policy_in_one_call(monkeypatch, run_tree):
+def test_view_passes_every_policy_in_one_call(monkeypatch, run_tree, tmp_path):
     root, exported, _ = run_tree
     monkeypatch.setattr(HPV, "prepare", lambda self: None)
+    robot_model(monkeypatch, tmp_path)
     # Hub policies are resolved by cyclotron; --revision pins the first of them only.
     monkeypatch.setattr(runner, "resolve_input", lambda word, kind, select, revision: {"path": f"/cache/{word}@{revision}"})
     execute = Mock()
@@ -648,6 +667,7 @@ def test_the_viewers_new_benchmark_is_version_1_under_the_pinned_hpv(monkeypatch
 
 def test_a_hub_benchmark_opens_read_only_from_the_cache(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(HPV, "prepare", lambda self: None)
+    robot_model(monkeypatch, tmp_path)
     cached = tmp_path / "cache/org__suite"
     shutil.copytree(ROOT / "benchmarks/default", cached)
     item = {"source": "hub", "repo_type": "dataset", "id": "org/suite", "revision": "v1", "sha": SHA,
