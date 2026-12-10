@@ -361,7 +361,12 @@ class Sim2Sim:
                 spec["min_lag"], spec["max_lag"] = int(params["min_lag"]), int(params["max_lag"])
             elif func in ("joint_pos_rel", "joint_vel_rel"):
                 jn = params["asset_cfg"]["joint_names"]
-                spec["idx"] = np.array([self.joints.index(j) for j in jn])
+                # Among every actuated joint: a policy can observe joints it doesn't drive (the lower-body policy's
+                # waist yaw, under its torso IMU).
+                missing = [j for j in jn if j not in self.all_joints]
+                if missing:
+                    raise SystemExit(f"Observation term {name}: the model has no actuated joints {missing}")
+                spec["idx"] = np.array([self.all_joints.index(j) for j in jn])
             elif func not in (
                 "generated_commands", "last_action", "base_ang_vel", "projected_gravity", "imu_ang_vel",
                 "imu_projected_gravity",
@@ -432,8 +437,8 @@ class Sim2Sim:
         raise KeyError(name)
 
     def observe(self) -> np.ndarray:
-        q = self.d.qpos[self.qadr]
-        dq = self.d.qvel[self.vadr]
+        q = self.d.qpos[self.all_qadr]
+        dq = self.d.qvel[self.all_vadr]
         parts = []
         for t in self.obs_terms:
             f = t["func"]
@@ -450,7 +455,7 @@ class Sim2Sim:
             elif f == "generated_commands":
                 v = self.cmd
             elif f == "joint_pos_rel":
-                v = (q - self.default_q)[t["idx"]]
+                v = (q - self.all_default_q)[t["idx"]]
             elif f == "joint_vel_rel":
                 v = dq[t["idx"]]
             elif f == "last_action":
