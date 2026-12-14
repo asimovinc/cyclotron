@@ -73,6 +73,38 @@ python scripts/getup/build_fallen_cache.py --headless \
 
 Training reads `~/getup_cache/fallen_v1.pt` by default; set `ASIMOV_GETUP_CACHE=<path>` to use another file.
 
+The synthetic builder above deliberately fills designed pose categories.  For
+deployment-shaped starts, collect falls from a real walking policy instead:
+
+```bash
+python scripts/getup/build_fall_rollout_cache.py --headless \
+    --checkpoint <full-body-walking-policy.onnx> \
+    --num_envs 32 --target_states 256 \
+    --output_dir ~/getup_cache/walking_falls_v0
+```
+
+That collector varies forward, backward, lateral, diagonal and turning
+commands, triggers disturbances at different gait phases, and records three
+failure stories: escalating pushes while control remains active, controller
+loss into damping-only shutdown, and a push plus controller loss.  It writes:
+
+- `fall-episodes.pt`: complete episode provenance and sampled mid-fall states;
+- `fallen-train.pt`: physically settled, deduplicated training resets;
+- `fallen-heldout.pt`: a disjoint episode-level evaluation split;
+- `summary.json`: counts, policy/artifact hashes and the observed pose mix.
+
+The walking policy runs on `ASIMOV_1_GETUP_CFG`, not the stock walking collision
+asset, so the derived caches satisfy the reset loader's exact-URDF gate.  The
+initial collector models controller loss as `Kp=0`, `Kd=0.5` damping-only
+shutdown.  That is an explicit simulator contract, not yet a claim about the
+robot's real safety response.
+
+Prefer walking-induced caches for the deployment distribution, then use the
+synthetic builder only to fill categories that remain rare.  Cache size is an
+experiment variable: start with 256, then compare 1k, 4k and 16k against the
+same held-out walking-induced falls instead of assuming the historical 120k
+run is a universal requirement.
+
 **2. Train the base policy**
 
 ```bash
