@@ -181,6 +181,18 @@ commit the run records when your checkout's differs
 
 Checkpoints and logs are written to `logs/rsl_rl/<experiment_name>/<run>/`.
 
+## Get-up policy
+
+A prior Cyclotron branch trained Asimov 1 to recover from its back, front, side,
+sitting, kneeling, and mid-fall poses in simulation, then hand control to the
+walking policy. The implementation is being carried forward onto the current
+Isaac Lab 3.0 runtime; it is not validated on real hardware.
+
+![Get-up from all 8 starting positions](docs/getup/media/getup_all_positions.gif)
+
+See **[docs/getup/README.md](docs/getup/README.md)** for the original simulation
+results, videos, training stages, and current port status.
+
 <a id="export-a-policy"></a>
 
 ## Export a policy ([docs](docs/export.md))

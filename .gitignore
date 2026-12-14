@@ -38,3 +38,8 @@ wandb/
 !.vscode/extensions.json
 !.vscode/tasks.json
 third_party/
+# Get-up policy: keep generated simulation videos out of git, except curated showcase media.
+docs/getup/**/*.mp4
+!docs/getup/media/*.mp4
+# Local training-server address (user@host).
+scripts/getup/server/.server

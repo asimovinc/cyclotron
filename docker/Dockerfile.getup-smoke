@@ -1,0 +1,14 @@
+# Local tag produced by the pinned Isaac Lab 3.0 Dockerfile; verified base image ID:
+# sha256:2340fdfcda1fe57d836b30120577b2ee5425eaef26efbc52694a4a4c8f0a21c3
+FROM cyclotron-isaaclab-base:getup-port
+
+# Raghav approved the NVIDIA Isaac Sim Additional Software and Materials EULA for this
+# reviewed local smoke profile on 2026-12-14. Both flags are kept because the base
+# image gate and Kit's in-process gate use different names.
+ENV ACCEPT_EULA=Y \
+    OMNI_KIT_ACCEPT_EULA=yes
+
+# The upstream image starts Isaac Sim from its entrypoint for every command. The GPU
+# job executor must first run a CUDA-free health server, then start the reviewed
+# training command only after its cgroup is registered with the Broker.
+ENTRYPOINT []
