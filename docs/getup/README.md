@@ -105,6 +105,29 @@ experiment variable: start with 256, then compare 1k, 4k and 16k against the
 same held-out walking-induced falls instead of assuming the historical 120k
 run is a universal requirement.
 
+To inspect the collected distribution, replay selected episode IDs from
+`fall-episodes.pt` with the collector's visual-audit flags.  The replay uses
+the original command, disturbance timing and seed, then refuses the result
+unless root height, root orientation and every joint position match the
+archived settled state:
+
+```bash
+python scripts/getup/build_fall_rollout_cache.py --headless --enable_cameras \
+    --viz kit --checkpoint <full-body-walking-policy.onnx> --num_envs 32 \
+    --target_states 32 --max_rounds 1 \
+    --audit_archive ~/getup_cache/walking_falls_v0/fall-episodes.pt \
+    --audit_episode_ids 0 --audit_fps 2 \
+    --output_dir ~/getup_cache/walking_falls_v0/audit-episode-0
+```
+
+Run one target episode per Kit process because a Kit viewport has one active
+camera.  `run_fall_visual_audit.py` performs those isolated replays for the
+review set and writes frame hashes into `visual-audit.json`;
+`compose_fall_visual_audit.py` verifies those hashes before making the six-panel
+video and representative-pose contact sheet.  Use `--viz kit` for this audit:
+the Replicator-only path can render stale articulation transforms in headless
+Isaac Lab even when the numeric simulator state is current.
+
 **2. Train the base policy**
 
 ```bash

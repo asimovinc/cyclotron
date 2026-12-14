@@ -51,6 +51,7 @@ import cyclotron.tasks  # noqa: F401
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rsl_rl"))
 import cli_args  # isort: skip
+import _common as gc  # isort: skip
 from fall_rollout_dataset import (  # isort: skip
     ARCHIVE_FORMAT_VERSION,
     build_fallen_cache,
@@ -59,7 +60,6 @@ from fall_rollout_dataset import (  # isort: skip
     save_torch_atomic,
 )
 from walking_policy import load_plain_onnx_mlp  # isort: skip
-
 
 parser = argparse.ArgumentParser(description="Build get-up reset caches from walking-policy-induced falls.")
 parser.add_argument("--task", default="Asimov1-Velocity-AMP-Play-v0")
@@ -81,10 +81,24 @@ parser.add_argument("--push_interval_s", type=float, default=0.5)
 parser.add_argument("--max_pushes", type=int, default=5)
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--output_dir", required=True)
+parser.add_argument("--audit_archive", default=None, help="Existing fall-episodes.pt used to verify a visual rerun.")
+parser.add_argument(
+    "--audit_episode_ids",
+    default="",
+    help="Comma-separated first-round episode ids to render as provenance-checked clips.",
+)
+parser.add_argument("--audit_width", type=int, default=960)
+parser.add_argument("--audit_height", type=int, default=540)
+parser.add_argument("--audit_fps", type=int, default=10)
+parser.add_argument("--audit_render_every_n_steps", type=int, default=5)
+parser.add_argument("--audit_probe_only", action="store_true", help="Capture one frame per selected episode and exit.")
 cli_args.add_launcher_args(parser)
 args_cli, hydra_args = setup_preset_cli(parser)
 args_cli.headless = True
 args_cli.frontend = "torch"
+if args_cli.audit_episode_ids:
+    args_cli.enable_cameras = True
+    args_cli.require_kit = True
 set_hydra_args(hydra_args)
 
 
@@ -174,6 +188,19 @@ def _configure_collection(env_cfg) -> None:
     # scaling, but the resulting cache must match the get-up task's collision
     # shell exactly or reset loading correctly refuses it.
     env_cfg.scene.robot = ASIMOV_1_GETUP_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+    audit_episode_ids = [int(value) for value in args_cli.audit_episode_ids.split(",") if value.strip()]
+    if len(audit_episode_ids) == 1:
+        from isaaclab.visualizers.visualizer_cfg import VisualizerCfg
+
+        episode_id = audit_episode_ids[0]
+        visualizer_cfg = env_cfg.sim.default_visualizer_cfg or VisualizerCfg()
+        env_cfg.sim.default_visualizer_cfg = visualizer_cfg
+        visualizer_cfg.origin_type = "asset"
+        visualizer_cfg.origin_env_index = episode_id
+        visualizer_cfg.origin_track_path = "robot"
+        visualizer_cfg.eye = (3.2, -3.2, 1.0)
+        visualizer_cfg.lookat = (0.0, 0.0, 0.5)
+        visualizer_cfg.headless = True
     env_cfg.scene.terrain.terrain_type = "plane"
     env_cfg.scene.terrain.terrain_generator = None
     env_cfg.scene.terrain.max_init_terrain_level = None
@@ -192,8 +219,40 @@ def _configure_collection(env_cfg) -> None:
     env_cfg.commands.twist.rel_heading_envs = 0.0
     env_cfg.commands.twist.heading_command = False
 
+    if args_cli.audit_episode_ids:
+        env_cfg.viewer.resolution = (args_cli.audit_width, args_cli.audit_height)
+
+
+def _load_audit_expectations(archive_path: str, episode_ids: list[int]) -> dict[int, dict]:
+    """Load the exact episode and settled-state records that a visual rerun must reproduce."""
+    import torch
+
+    archive = torch.load(archive_path, map_location="cpu", weights_only=False)
+    episode_by_id = {int(record["episode_id"]): record for record in archive["episodes"]}
+    settled_by_id = {int(record["episode_id"]): record for record in archive["settled_records"]}
+
+    expectations = {}
+    for episode_id in episode_ids:
+        if episode_id not in episode_by_id:
+            raise ValueError(f"audit episode {episode_id} is absent from {archive_path}")
+        if episode_id not in settled_by_id:
+            raise ValueError(f"audit episode {episode_id} has no accepted settled state in {archive_path}")
+        expectations[episode_id] = {
+            "episode": episode_by_id[episode_id],
+            "settled": settled_by_id[episode_id],
+            "category": archive["categories"][int(settled_by_id[episode_id]["label"])],
+        }
+    return expectations
+
+
+def _audit_filename(episode_id: int, expectation: dict) -> str:
+    episode = expectation["episode"]
+    return f"episode-{episode_id:03d}-{episode['command_family']}-{episode['disturbance']}-" f"{episode['split']}.mp4"
+
 
 def _collect(env_cfg) -> dict:
+    import cv2
+    import numpy as np
     import torch
 
     from cyclotron.tasks.getup.mdp.limp import set_limp, set_limp_mask
@@ -213,6 +272,19 @@ def _collect(env_cfg) -> dict:
     if not checkpoint.endswith(".onnx"):
         raise ValueError("the first recorder slice accepts the published plain-MLP ONNX policy")
 
+    audit_episode_ids = [int(value) for value in args_cli.audit_episode_ids.split(",") if value.strip()]
+    if len(audit_episode_ids) != len(set(audit_episode_ids)):
+        raise ValueError("audit episode ids must be unique")
+    if audit_episode_ids and not args_cli.audit_archive:
+        raise ValueError("--audit_archive is required when --audit_episode_ids is set")
+    if any(episode_id < 0 or episode_id >= args_cli.num_envs for episode_id in audit_episode_ids):
+        raise ValueError("visual audit currently accepts only first-round episode ids")
+
+    audit_expectations = (
+        _load_audit_expectations(os.path.abspath(os.path.expanduser(args_cli.audit_archive)), audit_episode_ids)
+        if audit_episode_ids
+        else {}
+    )
     env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=False)
     raw_env = env.unwrapped
     robot = raw_env.scene["robot"]
@@ -223,6 +295,95 @@ def _collect(env_cfg) -> dict:
     policy = load_plain_onnx_mlp(checkpoint, device)
     spheres = get_collision_spheres(robot)
     torch.manual_seed(args_cli.seed)
+
+    audit_trackers = {}
+    audit_frame_dirs = {}
+    audit_settled_images = {}
+    audit_observed = {}
+    audit_frame_count = {episode_id: 0 for episode_id in audit_episode_ids}
+    audit_visualizer = None
+    if audit_episode_ids:
+        audit_visualizer = next(
+            (visualizer for visualizer in raw_env.sim.visualizers if hasattr(visualizer, "render_rgb_array")),
+            None,
+        )
+        if audit_visualizer is None:
+            raise RuntimeError("visual audit requires the Kit visualizer; launch with --viz kit")
+
+        audit_dir = os.path.join(output_dir, "audit-clips")
+        os.makedirs(audit_dir, exist_ok=True)
+        for episode_id in audit_episode_ids:
+            name = _audit_filename(episode_id, audit_expectations[episode_id]).removesuffix(".mp4")
+            frame_dir = os.path.join(audit_dir, name)
+            os.makedirs(frame_dir, exist_ok=True)
+            audit_frame_dirs[episode_id] = frame_dir
+            audit_trackers[episode_id] = gc.SmoothedTracker(alpha=0.15)
+
+    def capture_audit_frames(step: int, triggered, falling, settled, episode_ids, force_ids=()) -> None:
+        """Render each selected environment from the same 3/4 tracking view used by get-up evaluation."""
+        if not audit_episode_ids:
+            return
+
+        regular_capture = step < 0 or step % args_cli.audit_render_every_n_steps == 0
+        force_ids = set(int(value) for value in force_ids)
+        capture_ids = [episode_id for episode_id in audit_episode_ids if regular_capture or episode_id in force_ids]
+        if not capture_ids:
+            return
+
+        raw_env.sim.forward()
+        for episode_id in capture_ids:
+            env_index = int((episode_ids == episode_id).nonzero(as_tuple=False).flatten()[0])
+            pos = _tensor(robot.data.root_pos_w)[env_index]
+            quat = _tensor(robot.data.root_quat_w)[env_index]
+            yaw = gc.quat_yaw(*[float(value) for value in quat.tolist()])
+            x, y, smooth_yaw = audit_trackers[episode_id].update(float(pos[0]), float(pos[1]), yaw)
+            eye, lookat = gc.camera_world_pose(
+                x,
+                y,
+                smooth_yaw,
+                azimuth_offset_deg=-45.0,
+                distance_m=3.2,
+                eye_height_m=1.0,
+                lookat_height_m=0.5,
+            )
+            audit_visualizer.set_camera_view(tuple(eye), tuple(lookat))
+            audit_visualizer.render_rgb_array()
+            frame = audit_visualizer.render_rgb_array()
+            if frame is None or np.asarray(frame).size == 0:
+                raise RuntimeError(f"renderer returned no frame for audit episode {episode_id}")
+            frame = cv2.resize(
+                np.asarray(frame)[..., :3],
+                (args_cli.audit_width, args_cli.audit_height),
+                interpolation=cv2.INTER_AREA,
+            )
+
+            expectation = audit_expectations[episode_id]
+            episode = expectation["episode"]
+            phase = "walking"
+            if bool(triggered[env_index]):
+                phase = "disturbed"
+            if bool(falling[env_index]):
+                phase = "falling"
+            if bool(settled[env_index]):
+                phase = "settled"
+            elapsed_s = max(0.0, (step + 1) * raw_env.step_dt)
+            lines = [
+                f"episode: {episode_id} | split: {episode['split']}",
+                f"command: {episode['command_family']} {list(round(float(v), 2) for v in episode['command'])}",
+                f"disturbance: {episode['disturbance']} at {episode['disturbance_time_s']:.2f}s",
+                f"archive category: {expectation['category']}",
+                f"phase: {phase} | t: {elapsed_s:.2f}s",
+            ]
+            rendered = gc.draw_overlay(frame, lines)
+            frame_path = os.path.join(audit_frame_dirs[episode_id], f"frame-{audit_frame_count[episode_id]:05d}.png")
+            if not cv2.imwrite(frame_path, cv2.cvtColor(rendered, cv2.COLOR_RGB2BGR)):
+                raise RuntimeError(f"could not write audit frame {frame_path}")
+            audit_frame_count[episode_id] += 1
+
+            if episode_id in force_ids:
+                image_path = os.path.join(audit_dir, f"episode-{episode_id:03d}-settled.png")
+                cv2.imwrite(image_path, cv2.cvtColor(rendered, cv2.COLOR_RGB2BGR))
+                audit_settled_images[episode_id] = image_path
 
     snapshot_times = sorted({float(value) for value in args_cli.snapshot_times_s.split(",") if value.strip()})
     if any(value < 0.0 for value in snapshot_times):
@@ -265,6 +426,69 @@ def _collect(env_cfg) -> dict:
             next_push_step = disturbance_steps.clone()
             captured = torch.zeros(num_envs, len(snapshot_times), dtype=torch.bool, device=device)
             first_push = torch.zeros(num_envs, 2, device=device)
+
+            if audit_episode_ids:
+                for episode_id in audit_episode_ids:
+                    env_index = episode_id
+                    expectation = audit_expectations[episode_id]["episode"]
+                    if not torch.allclose(commands[env_index].cpu(), expectation["command"], atol=1.0e-7, rtol=0.0):
+                        raise RuntimeError(f"episode {episode_id} command does not reproduce the archive")
+                    actual_time = float(disturbance_steps[env_index]) * raw_env.step_dt
+                    if abs(actual_time - float(expectation["disturbance_time_s"])) > 1.0e-7:
+                        raise RuntimeError(f"episode {episode_id} disturbance time does not reproduce the archive")
+                if args_cli.audit_probe_only:
+                    probe_ids = torch.tensor(audit_episode_ids, device=device, dtype=torch.long)
+                    root_pose = torch.cat(
+                        [
+                            _tensor(robot.data.root_pos_w)[probe_ids].clone(),
+                            _tensor(robot.data.root_quat_w)[probe_ids].clone(),
+                        ],
+                        dim=1,
+                    )
+                    joint_pos = _tensor(robot.data.joint_pos)[probe_ids].clone()
+                    for row, episode_id in enumerate(audit_episode_ids):
+                        expected = audit_expectations[episode_id]["settled"]
+                        root_pose[row, 2] = raw_env.scene.env_origins[episode_id, 2] + float(expected["root_height"])
+                        root_pose[row, 3:] = expected["root_quat"].to(device=device)
+                        joint_pos[row] = expected["joint_pos"].to(device=device)
+                    robot.write_root_pose_to_sim_index(root_pose=root_pose, env_ids=probe_ids)
+                    robot.write_root_velocity_to_sim_index(
+                        root_velocity=torch.zeros(len(probe_ids), 6, device=device), env_ids=probe_ids
+                    )
+                    robot.write_joint_state_to_sim(
+                        joint_pos,
+                        torch.zeros_like(joint_pos),
+                        env_ids=probe_ids,
+                    )
+                    # The PhysX scene-data provider publishes transforms after
+                    # a solver step.  Advance one substep so the visual probe
+                    # proves the injected archive pose rather than the reset
+                    # pose that preceded it.
+                    raw_env.sim.step(render=False)
+                    raw_env.scene.update(dt=raw_env.physics_dt)
+                    triggered[probe_ids] = True
+                    falling[probe_ids] = True
+                    settled[probe_ids] = True
+                capture_audit_frames(-1, triggered, falling, settled, episode_ids)
+                if args_cli.audit_probe_only:
+                    probe_records = []
+                    for episode_id in audit_episode_ids:
+                        frame_path = Path(audit_frame_dirs[episode_id]) / "frame-00000.png"
+                        probe_records.append(
+                            {
+                                "episode_id": episode_id,
+                                "command_family": audit_expectations[episode_id]["episode"]["command_family"],
+                                "frame": str(frame_path),
+                                "sha256": _sha256(str(frame_path)),
+                            }
+                        )
+                    probe_path = Path(output_dir) / "audit-probe.json"
+                    probe_path.write_text(
+                        json.dumps({"schema_version": 1, "status": "captured", "episodes": probe_records}, indent=2)
+                        + "\n"
+                    )
+                    close_env(env)
+                    return {"status": "succeeded", "visual_probe": str(probe_path)}
 
             for step in range(round_timeout_steps):
                 command_term.command.copy_(commands)
@@ -363,25 +587,39 @@ def _collect(env_cfg) -> dict:
                     )
                     accepted = physical & (labels >= 0) & (labels < len(CACHED_CATEGORIES)) & ~settled
                     for env_index in accepted.nonzero(as_tuple=False).flatten().tolist():
-                        settled_records.append(
-                            {
-                                "episode_id": int(episode_ids[env_index]),
-                                "disturbance_id": int(disturbance_ids[env_index]),
-                                "command": commands[env_index].detach().cpu(),
-                                "root_height": float(root_height[env_index]),
-                                "root_quat": root_quat[env_index].detach().cpu(),
-                                "joint_pos": _tensor(robot.data.joint_pos)[env_index].detach().cpu(),
-                                "joint_vel": joint_vel[env_index].detach().cpu(),
-                                "label": int(labels[env_index]),
-                                "root_speed": float(root_lin[env_index]),
-                                "root_ang_speed": float(root_ang[env_index]),
-                                "min_bottom": float(min_bottom[env_index]),
-                                "features": {name: value[env_index].detach().cpu() for name, value in features.items()},
-                            }
-                        )
+                        settled_record = {
+                            "episode_id": int(episode_ids[env_index]),
+                            "disturbance_id": int(disturbance_ids[env_index]),
+                            "command": commands[env_index].detach().cpu(),
+                            "root_height": float(root_height[env_index]),
+                            "root_quat": root_quat[env_index].detach().cpu(),
+                            "joint_pos": _tensor(robot.data.joint_pos)[env_index].detach().cpu(),
+                            "joint_vel": joint_vel[env_index].detach().cpu(),
+                            "label": int(labels[env_index]),
+                            "root_speed": float(root_lin[env_index]),
+                            "root_ang_speed": float(root_ang[env_index]),
+                            "min_bottom": float(min_bottom[env_index]),
+                            "features": {name: value[env_index].detach().cpu() for name, value in features.items()},
+                        }
+                        settled_records.append(settled_record)
+                        episode_id = int(episode_ids[env_index])
+                        if episode_id in audit_expectations:
+                            audit_observed[episode_id] = settled_record
                     settled |= accepted
 
-                if bool(settled.all()):
+                    accepted_audit_ids = [
+                        int(episode_ids[index])
+                        for index in accepted.nonzero(as_tuple=False).flatten().tolist()
+                        if int(episode_ids[index]) in audit_expectations
+                    ]
+                    if accepted_audit_ids:
+                        capture_audit_frames(step, triggered, falling, settled, episode_ids, accepted_audit_ids)
+
+                capture_audit_frames(step, triggered, falling, settled, episode_ids)
+
+                if audit_episode_ids and all(bool(settled[episode_id]) for episode_id in audit_episode_ids):
+                    break
+                if not audit_episode_ids and bool(settled.all()):
                     break
 
             total_spawned += num_envs
@@ -521,6 +759,66 @@ def _collect(env_cfg) -> dict:
     }
     for path in [archive_path, *cache_paths.values()]:
         summary["artifacts"][os.path.basename(path)] = {"bytes": os.path.getsize(path), "sha256": _sha256(path)}
+
+    if audit_episode_ids:
+        audit_records = []
+        for episode_id in audit_episode_ids:
+            if episode_id not in audit_observed:
+                raise RuntimeError(f"audit episode {episode_id} did not reach an accepted settled state")
+            if episode_id not in audit_settled_images:
+                raise RuntimeError(f"audit episode {episode_id} has no settled image")
+
+            expected = audit_expectations[episode_id]["settled"]
+            observed = audit_observed[episode_id]
+            quat_error = min(
+                float((observed["root_quat"] - expected["root_quat"]).abs().max()),
+                float((observed["root_quat"] + expected["root_quat"]).abs().max()),
+            )
+            joint_error = float((observed["joint_pos"] - expected["joint_pos"]).abs().max())
+            height_error = abs(float(observed["root_height"]) - float(expected["root_height"]))
+            if observed["label"] != expected["label"]:
+                raise RuntimeError(f"audit episode {episode_id} settled into the wrong category")
+            if max(quat_error, joint_error, height_error) > 1.0e-3:
+                raise RuntimeError(
+                    f"audit episode {episode_id} diverged from archive: height={height_error:.6f}, "
+                    f"quat={quat_error:.6f}, joint={joint_error:.6f}"
+                )
+
+            expectation = audit_expectations[episode_id]
+            episode = expectation["episode"]
+            audit_records.append(
+                {
+                    "episode_id": episode_id,
+                    "command_family": episode["command_family"],
+                    "disturbance": episode["disturbance"],
+                    "split": episode["split"],
+                    "category": expectation["category"],
+                    "frames_dir": audit_frame_dirs[episode_id],
+                    "settled_image": audit_settled_images[episode_id],
+                    "frames": audit_frame_count[episode_id],
+                    "max_abs_error": {
+                        "root_height": height_error,
+                        "root_quat": quat_error,
+                        "joint_pos": joint_error,
+                    },
+                }
+            )
+        audit_manifest_path = os.path.join(output_dir, "audit-manifest.json")
+        Path(audit_manifest_path).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "status": "verified",
+                    "source_archive": os.path.abspath(os.path.expanduser(args_cli.audit_archive)),
+                    "source_archive_sha256": _sha256(os.path.abspath(os.path.expanduser(args_cli.audit_archive))),
+                    "episodes": audit_records,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        summary["visual_audit"] = audit_manifest_path
+
     summary_path = os.path.join(output_dir, "summary.json")
     Path(summary_path).write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2), flush=True)
