@@ -9,21 +9,36 @@ import subprocess
 from pathlib import Path
 
 OUTPUT_ROOT = Path("/outputs")
-CHECKPOINT_SOURCE = Path("/experiment/model_final.pt")
-CURRICULUM_SOURCE = Path("/experiment/curriculum_state_final.json")
-CHECKPOINT = OUTPUT_ROOT / "replay" / "model_499.pt"
 ISAACLAB_LAUNCHER = Path("/workspace/isaaclab/isaaclab.sh")
 EVALUATOR = Path("/workspace/cyclotron/scripts/getup/evaluate_supine_stage1.py")
 
 
 def main() -> None:
+    canonical = os.environ.get("EPSILON_SUPINE_CANONICAL") == "1"
+    iteration = int(os.environ.get("EPSILON_REPLAY_ITER", "499"))
+    if iteration == 499:
+        checkpoint_source = Path("/experiment/model_final.pt")
+        curriculum_source = Path("/experiment/curriculum_state_final.json")
+    else:
+        checkpoints = list(Path("/experiment/logs/rsl_rl").glob(f"**/model_{iteration}.pt"))
+        curricula = list(Path("/experiment/logs/rsl_rl").glob(f"**/curriculum_state_{iteration}.json"))
+        if len(checkpoints) != 1 or len(curricula) != 1:
+            raise RuntimeError(
+                f"expected one checkpoint and curriculum state for iteration {iteration}, "
+                f"found checkpoints={checkpoints}, curricula={curricula}"
+            )
+        checkpoint_source, curriculum_source = checkpoints[0], curricula[0]
+    checkpoint = OUTPUT_ROOT / "replay" / f"model_{iteration}.pt"
     frames = OUTPUT_ROOT / "frames"
-    CHECKPOINT.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(CHECKPOINT_SOURCE, CHECKPOINT)
-    shutil.copyfile(CURRICULUM_SOURCE, CHECKPOINT.parent / "curriculum_state_499.json")
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(checkpoint_source, checkpoint)
+    shutil.copyfile(curriculum_source, checkpoint.parent / f"curriculum_state_{iteration}.json")
     environment = os.environ.copy()
     environment["PYTHONPATH"] = "/workspace/cyclotron:/workspace/cyclotron/source/cyclotron"
-    environment["ASIMOV_GETUP_CACHE"] = "/inputs/fallen-heldout.pt"
+    if canonical:
+        environment.pop("ASIMOV_GETUP_CACHE", None)
+    else:
+        environment["ASIMOV_GETUP_CACHE"] = "/inputs/fallen-heldout.pt"
     environment["ACCEPT_EULA"] = "Y"
     environment["OMNI_KIT_ACCEPT_EULA"] = "yes"
     subprocess.run(
@@ -32,9 +47,9 @@ def main() -> None:
             "-p",
             str(EVALUATOR),
             "--task",
-            "Asimov1-GetUp-Supine-Stage1-Play-v0",
+            "Asimov1-GetUp-Supine-Canonical-Play-v0" if canonical else "Asimov1-GetUp-Supine-Stage1-Play-v0",
             "--checkpoint",
-            str(CHECKPOINT),
+            str(checkpoint),
             "--num_envs",
             "1",
             "--output_dir",
@@ -50,6 +65,8 @@ def main() -> None:
         env=environment,
         check=True,
     )
+    shutil.copyfile(OUTPUT_ROOT / "metrics" / "metrics.json", OUTPUT_ROOT / "replay-metrics.json")
+    shutil.copyfile(OUTPUT_ROOT / "metrics" / "contact-timeline.json", OUTPUT_ROOT / "contact-timeline.json")
     subprocess.run(
         ["tar", "-cf", str(OUTPUT_ROOT / "supine-heldout-final-failure-frames.tar"), "frames"],
         cwd=OUTPUT_ROOT,

@@ -89,6 +89,14 @@ class Asimov1GetUpSupineAssistBandsPPORunnerCfg(Asimov1GetUpSupineStage1PPORunne
 
 
 @configclass
+class Asimov1GetUpSupineCanonicalPPORunnerCfg(Asimov1GetUpSupineStage1PPORunnerCfg):
+    """Canonical-pose motion discovery with dense checkpoint evidence."""
+
+    experiment_name = "asimov1_getup_supine_canonical"
+    run_name = "motion_discovery"
+
+
+@configclass
 class Asimov1GetUpStageBPPORunnerCfg(Asimov1GetUpPPORunnerCfg):
     """Stage B fine-tune: warm-started from a Stage A checkpoint via ``agents/warm_start.py``.
 

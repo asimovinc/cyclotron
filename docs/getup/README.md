@@ -161,6 +161,42 @@ slice should separate **motion discovery** from **pose generalization**:
 If assistance is scheduled during discovery, use one visible global regime per
 phase rather than mixing unobserved support levels inside a rollout batch.
 
+### Canonical-pose discovery control (2026-12-15)
+
+The next control removed pose diversity entirely: 256 copies of one deterministic
+face-up reset, the existing rewards, one shared scalar assist curriculum, and a
+separate zero-assist exam of that exact same pose every 50 iterations.
+
+Canonicalization improved *supported* discovery.  Deterministic assisted
+success reached 33.3%, crossed the curriculum threshold, and reduced the shared
+assist scale from 1.0 to 0.903.  Success then collapsed at the lower support
+level.  Every one of the 11 zero-assist checkpoints still failed the canonical
+pose.
+
+The contact diagnostics localize the remaining failure:
+
+- the best zero-assist checkpoint (iteration 350) raised pelvis height only to
+  0.263 m and torso-link clearance to 0.196 m;
+- minimum torso tilt remained 1.474 rad (nearly horizontal);
+- the waist link contacted the floor for all 15.0 s;
+- both feet stayed in contact for about 14.1 s and never moved under the pelvis;
+- elbow and knee contacts were brief, not a sustained load-bearing transition.
+
+Pose diversity is therefore not the root blocker.  The current reward heavily
+values pelvis height while the assist acts directly on the torso, so it can
+produce supported standing without teaching an unassisted torso-rise/contact
+sequence.  Before altering contact order, use the canonical pose to make two
+controlled changes:
+
+1. run the existing reward with zero training assistance, so train and exam
+   dynamics match; then
+2. if the waist still stays down, gate pelvis-height reward on torso clearance
+   or upright progress, add a new-record torso-clearance reward, and reward feet
+   moving under the pelvis only after torso-rise progress begins.
+
+These conditions reject the observed loophole without prescribing left-versus-
+right hand order.  Keep stable feet-only standing as the terminal success gate.
+
 To inspect the collected distribution, replay selected episode IDs from
 `fall-episodes.pt` with the collector's visual-audit flags.  The replay uses
 the original command, disturbance timing and seed, then refuses the result

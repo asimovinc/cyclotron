@@ -683,6 +683,47 @@ class Asimov1GetUpSupineSmokeEnvCfg(Asimov1GetUpEnvCfg):
 
 
 @configclass
+class Asimov1GetUpSupineCanonicalEnvCfg(Asimov1GetUpEnvCfg):
+    """Motion discovery from one deterministic face-up pose.
+
+    Every environment receives the same reset and the same scalar assistance level. The normal assist curriculum may
+    reduce that shared scale after deterministic success, but no per-episode assisted/unassisted mixture or domain
+    randomization obscures the discovery question.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 256
+        self.events.reset_fallen = EventTerm(func=mdp.reset_fixed_supine_state, mode="reset", params={})
+        for name in (
+            "physics_material",
+            "link_mass",
+            "torso_mass",
+            "torso_com",
+            "joint_armature",
+            "actuator_gains",
+            "torso_wrench",
+            "push_robot",
+        ):
+            setattr(self.events, name, None)
+        self.actions.assist.unassisted_fraction = 0.0
+        self.actions.assist.scale_bands = None
+        self.curriculum.categories = None
+        self.curriculum.widen_dr = None
+        self.curriculum.persist.params["save_interval"] = 50
+
+
+@configclass
+class Asimov1GetUpSupineCanonicalEnvCfg_PLAY(Asimov1GetUpEnvCfg_PLAY):
+    """Noise-free, zero-assist exam of the exact canonical discovery pose."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 1
+        self.events.reset_fallen = EventTerm(func=mdp.reset_fixed_supine_state, mode="reset", params={})
+
+
+@configclass
 class Asimov1GetUpSupineStage1EnvCfg(Asimov1GetUpEnvCfg):
     """Stage-I discovery on walking-induced face-up falls.
 

@@ -41,13 +41,13 @@ args_cli.frontend = "torch"
 set_hydra_args(hydra_args)
 
 
-def _heldout_episode_ids() -> list[int]:
+def _evaluation_case_ids(num_envs: int) -> tuple[list[int], str]:
     cache_path = os.environ.get("ASIMOV_GETUP_CACHE")
     if not cache_path:
-        raise RuntimeError("ASIMOV_GETUP_CACHE must name the held-out reset cache")
+        return list(range(num_envs)), "fixed_canonical_pose"
     cache = torch.load(cache_path, map_location="cpu", weights_only=False)
     mask = cache["label"].long() == 0
-    return [int(value) for value in cache["features"]["episode_id"].long()[mask].tolist()]
+    return [int(value) for value in cache["features"]["episode_id"].long()[mask].tolist()], "heldout_cache"
 
 
 def _apply_checkpoint_contract(raw_env, checkpoint: str) -> dict:
@@ -97,13 +97,14 @@ def main() -> None:
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
 
-    heldout_episode_ids = _heldout_episode_ids()
-    if len(heldout_episode_ids) < args_cli.num_envs:
+    evaluation_case_ids, pose_source = _evaluation_case_ids(args_cli.num_envs)
+    if len(evaluation_case_ids) < args_cli.num_envs:
         raise RuntimeError(
             f"requested {args_cli.num_envs} environments but the held-out cache has only "
-            f"{len(heldout_episode_ids)} supine states"
+            f"{len(evaluation_case_ids)} supine states"
         )
-    heldout_episode_ids = heldout_episode_ids[: args_cli.num_envs]
+    evaluation_case_ids = evaluation_case_ids[: args_cli.num_envs]
+    evaluation_heading = "canonical supine pose" if pose_source == "fixed_canonical_pose" else "held-out supine pose"
 
     with launch_simulation(env_cfg, args_cli):
         env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=False)
@@ -125,8 +126,22 @@ def main() -> None:
         peak_tau_hat = torch.zeros(n, device=raw_env.device)
         peak_joint_speed = torch.zeros(n, device=raw_env.device)
         thermal_proxy_peak = torch.zeros(n, device=raw_env.device)
+        pelvis_height_peak = torch.zeros(n, device=raw_env.device)
+        torso_tilt_min = torch.full((n,), float("inf"), device=raw_env.device)
+        torso_clearance_peak = torch.zeros(n, device=raw_env.device)
+        feet_to_pelvis_xy_min = torch.full((n,), float("inf"), device=raw_env.device)
         action_delta_sq = torch.zeros(n, device=raw_env.device)
         previous_action = None
+        robot = raw_env.scene["robot"]
+        contact_sensor = raw_env.scene.sensors[mdp.BODY_CONTACT_SENSOR]
+        contact_body_names = list(contact_sensor.body_names)
+        contact_steps = torch.zeros(n, len(contact_body_names), device=raw_env.device)
+        contact_force_peak = torch.zeros_like(contact_steps)
+        torso_ids, _ = robot.find_bodies(mdp.TORSO_BODY_NAME)
+        foot_ids, _ = robot.find_bodies(list(mdp.FEET_BODY_NAMES), preserve_order=True)
+        if len(torso_ids) != 1 or len(foot_ids) != 2:
+            raise RuntimeError(f"contact diagnostics could not resolve torso={torso_ids}, feet={foot_ids}")
+        contact_timeline = []
         render_dir = Path(args_cli.render_dir) if args_cli.render_dir else None
         visualizer = None
         if render_dir:
@@ -164,7 +179,6 @@ def main() -> None:
                 standing, standing_run_start_s, torch.full_like(standing_run_start_s, float("inf"))
             )
 
-            robot = raw_env.scene["robot"]
             torque = robot.data.applied_torque.torch.abs()
             effort_limit = mdp.current_effort_limits(raw_env).clamp(min=1e-6)
             peak_torque_nm = torch.maximum(peak_torque_nm, torque.amax(dim=1))
@@ -173,11 +187,45 @@ def main() -> None:
             head_contact_steps += (mdp.head_contact(raw_env) > 0).float()
             state = mdp.ensure_state(raw_env)
             thermal_proxy_peak = torch.maximum(thermal_proxy_peak, state.thermal.amax(dim=1))
+            pelvis_now = mdp.pelvis_height(raw_env)
+            tilt_now = mdp.torso_tilt(raw_env)
+            torso_clearance_now = robot.data.body_link_pos_w.torch[:, torso_ids[0], 2] - raw_env.scene.env_origins[:, 2]
+            pelvis_height_peak = torch.maximum(pelvis_height_peak, pelvis_now)
+            torso_tilt_min = torch.minimum(torso_tilt_min, tilt_now)
+            torso_clearance_peak = torch.maximum(torso_clearance_peak, torso_clearance_now)
+            foot_xy = robot.data.body_link_pos_w.torch[:, foot_ids, :2]
+            pelvis_xy = robot.data.root_pos_w.torch[:, None, :2]
+            feet_to_pelvis_xy = (foot_xy - pelvis_xy).norm(dim=-1).mean(dim=1)
+            feet_to_pelvis_xy_min = torch.minimum(feet_to_pelvis_xy_min, feet_to_pelvis_xy)
+            force_history = contact_sensor.data.net_normal_forces_w_history.torch
+            if force_history is None:
+                contact_force = contact_sensor.data.net_normal_forces_w.torch.norm(dim=-1)
+            else:
+                contact_force = force_history.norm(dim=-1).amax(dim=1)
+            contact_steps += (contact_force > 1.0).float()
+            contact_force_peak = torch.maximum(contact_force_peak, contact_force)
             effective_action = raw_env.action_manager.get_term("joint_pos").filtered_actions.clone()
             if previous_action is not None:
                 action_delta_sq += (effective_action - previous_action).square().mean(dim=1)
             previous_action = effective_action
             if render_dir and step % 5 == 0:
+                env0_forces = contact_force[0].detach().cpu()
+                active_contacts = [
+                    {"body": name, "force_n": float(force)}
+                    for name, force in zip(contact_body_names, env0_forces.tolist())
+                    if force > 1.0
+                ]
+                active_contacts.sort(key=lambda item: item["force_n"], reverse=True)
+                contact_timeline.append(
+                    {
+                        "time_s": elapsed_s,
+                        "pelvis_height_m": float(pelvis_now[0].item()),
+                        "torso_tilt_rad": float(tilt_now[0].item()),
+                        "torso_clearance_m": float(torso_clearance_now[0].item()),
+                        "feet_to_pelvis_xy_m": float(feet_to_pelvis_xy[0].item()),
+                        "active_contacts": active_contacts,
+                    }
+                )
                 raw_env.sim.forward()
                 pos = robot.data.root_pos_w.torch[0]
                 eye = (float(pos[0]) + 3.2, float(pos[1]) - 3.2, 1.0)
@@ -191,8 +239,10 @@ def main() -> None:
                 rendered = gc.draw_overlay(
                     frame,
                     [
-                        "held-out supine pose 1/35 | final checkpoint",
+                        f"{evaluation_heading} 1/{n} | checkpoint evaluation",
                         f"t: {elapsed_s:.2f}s | stable stand: {bool(success_1s[0])}",
+                        f"pelvis: {float(pelvis_now[0]):.3f} m | torso tilt: {float(tilt_now[0]):.2f} rad",
+                        "contacts: " + ", ".join(item["body"] for item in active_contacts[:4]),
                     ],
                 )
                 path = render_dir / f"frame-{step // 5:05d}.png"
@@ -202,7 +252,7 @@ def main() -> None:
         action_jitter_rms = torch.sqrt(action_delta_sq / max(1, steps - 1))
         finite_tts = time_to_stand_s[torch.isfinite(time_to_stand_s)]
         per_pose = []
-        for index, episode_id in enumerate(heldout_episode_ids):
+        for index, episode_id in enumerate(evaluation_case_ids):
             per_pose.append(
                 {
                     "cache_index": index,
@@ -215,13 +265,21 @@ def main() -> None:
                     "head_contact_steps": int(head_contact_steps[index].item()),
                     "peak_torque_nm": float(peak_torque_nm[index].item()),
                     "peak_joint_speed_rad_s": float(peak_joint_speed[index].item()),
+                    "pelvis_height_peak_m": float(pelvis_height_peak[index].item()),
+                    "torso_tilt_min_rad": float(torso_tilt_min[index].item()),
+                    "torso_clearance_peak_m": float(torso_clearance_peak[index].item()),
+                    "feet_to_pelvis_xy_min_m": float(feet_to_pelvis_xy_min[index].item()),
                 }
             )
+
+        contact_duration_mean_s = contact_steps.mean(dim=0) * raw_env.step_dt
+        contact_force_peak_max = contact_force_peak.amax(dim=0)
 
         metrics = {
             "schema_version": 1,
             "checkpoint": str(Path(args_cli.checkpoint).resolve()),
             "task": args_cli.task,
+            "pose_source": pose_source,
             "heldout_pose_count": n,
             "evaluation_seconds": 15.0,
             "cache_assignment": "round_robin",
@@ -236,12 +294,20 @@ def main() -> None:
                 "peak_tau_hat_max": float(peak_tau_hat.max().item()),
                 "thermal_proxy_peak_max": float(thermal_proxy_peak.max().item()),
                 "action_jitter_rms_mean": float(action_jitter_rms.mean().item()),
+                "pelvis_height_peak_max_m": float(pelvis_height_peak.max().item()),
+                "torso_tilt_min_rad": float(torso_tilt_min.min().item()),
+                "torso_clearance_peak_max_m": float(torso_clearance_peak.max().item()),
+                "feet_to_pelvis_xy_min_m": float(feet_to_pelvis_xy_min.min().item()),
+                "contact_duration_mean_s_by_body": dict(zip(contact_body_names, contact_duration_mean_s.tolist())),
+                "contact_force_peak_max_n_by_body": dict(zip(contact_body_names, contact_force_peak_max.tolist())),
             },
             "per_pose": per_pose,
         }
         output_dir = Path(args_cli.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+        if render_dir:
+            (output_dir / "contact-timeline.json").write_text(json.dumps(contact_timeline, indent=2) + "\n")
         print(json.dumps(metrics["overall"], indent=2), flush=True)
         close_env(env)
 

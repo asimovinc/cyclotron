@@ -2,14 +2,18 @@ import torch
 
 from cyclotron.tasks.getup.agents.rsl_rl_ppo_cfg import (
     Asimov1GetUpSupineAssistBandsPPORunnerCfg,
+    Asimov1GetUpSupineCanonicalPPORunnerCfg,
     Asimov1GetUpSupineStage1PPORunnerCfg,
 )
 from cyclotron.tasks.getup.getup_env_cfg import (
     Asimov1GetUpSupineAssistBandsEnvCfg,
+    Asimov1GetUpSupineCanonicalEnvCfg,
+    Asimov1GetUpSupineCanonicalEnvCfg_PLAY,
     Asimov1GetUpSupineStage1EnvCfg,
     Asimov1GetUpSupineStage1EnvCfg_PLAY,
 )
 from cyclotron.tasks.getup.mdp.assist import AssistForceAction
+from cyclotron.tasks.getup.mdp.resets import reset_fixed_supine_state
 
 
 def test_supine_stage1_training_contract():
@@ -73,3 +77,33 @@ def test_assist_bands_are_permanent_and_balanced_by_environment_index():
     unique, counts = scales.unique(return_counts=True)
     assert torch.allclose(unique, torch.tensor([0.0, 0.33, 0.66, 1.0]))
     assert counts.tolist() == [64, 64, 64, 64]
+
+
+def test_canonical_discovery_changes_only_the_pose_and_assistance_distribution():
+    """Canonical discovery keeps the learning contract but removes pose and support mixtures."""
+    env_cfg = Asimov1GetUpSupineCanonicalEnvCfg()
+    runner_cfg = Asimov1GetUpSupineCanonicalPPORunnerCfg()
+
+    assert env_cfg.scene.num_envs == 256
+    assert env_cfg.events.reset_fallen.func is reset_fixed_supine_state
+    assert env_cfg.actions.assist.initial_scale == 1.0
+    assert env_cfg.actions.assist.unassisted_fraction == 0.0
+    assert env_cfg.actions.assist.scale_bands is None
+    assert env_cfg.curriculum.assist is not None
+    assert env_cfg.curriculum.categories is None
+    assert env_cfg.curriculum.widen_dr is None
+    assert env_cfg.curriculum.persist.params["save_interval"] == 50
+    assert runner_cfg.max_iterations == 500
+    assert runner_cfg.save_interval == 50
+    assert runner_cfg.experiment_name == "asimov1_getup_supine_canonical"
+
+
+def test_canonical_play_is_the_same_fixed_pose_without_assistance():
+    env_cfg = Asimov1GetUpSupineCanonicalEnvCfg_PLAY()
+
+    assert env_cfg.scene.num_envs == 1
+    assert env_cfg.events.reset_fallen.func is reset_fixed_supine_state
+    assert env_cfg.actions.assist.initial_scale == 0.0
+    assert env_cfg.actions.assist.unassisted_fraction == 1.0
+    assert env_cfg.observations.policy.enable_corruption is False
+    assert env_cfg.curriculum is None

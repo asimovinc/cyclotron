@@ -20,9 +20,18 @@ ISAACLAB_LAUNCHER = Path("/workspace/isaaclab/isaaclab.sh")
 TRAIN_SCRIPT = Path("/workspace/cyclotron/scripts/rsl_rl/train.py")
 EVALUATE_SCRIPT = Path("/workspace/cyclotron/scripts/getup/evaluate_supine_stage1.py")
 ASSIST_BANDS = os.environ.get("EPSILON_SUPINE_ASSIST_BANDS") == "1"
-TRAIN_TASK = "Asimov1-GetUp-Supine-AssistBands-v0" if ASSIST_BANDS else "Asimov1-GetUp-Supine-Stage1-v0"
-PLAY_TASK = "Asimov1-GetUp-Supine-Stage1-Play-v0"
-EXPERIMENT_NAME = "asimov1_getup_supine_assist_bands" if ASSIST_BANDS else "asimov1_getup_supine_stage1"
+CANONICAL = os.environ.get("EPSILON_SUPINE_CANONICAL") == "1"
+TRAIN_TASK = (
+    "Asimov1-GetUp-Supine-Canonical-v0"
+    if CANONICAL
+    else "Asimov1-GetUp-Supine-AssistBands-v0" if ASSIST_BANDS else "Asimov1-GetUp-Supine-Stage1-v0"
+)
+PLAY_TASK = "Asimov1-GetUp-Supine-Canonical-Play-v0" if CANONICAL else "Asimov1-GetUp-Supine-Stage1-Play-v0"
+EXPERIMENT_NAME = (
+    "asimov1_getup_supine_canonical"
+    if CANONICAL
+    else "asimov1_getup_supine_assist_bands" if ASSIST_BANDS else "asimov1_getup_supine_stage1"
+)
 SUPINE_INDEX = 0
 
 
@@ -106,19 +115,33 @@ def main() -> None:
     preflight = environment.get("EPSILON_SUPINE_STAGE1_PREFLIGHT") == "1"
     num_envs = 32 if preflight else 256
     training_iterations = 1 if preflight else 500
-    evaluation_episodes = 4 if preflight else 35
+    evaluation_episodes = 1 if CANONICAL else 4 if preflight else 35
 
-    train_contract = _cache_contract(TRAIN_CACHE)
-    heldout_contract = _cache_contract(HELDOUT_CACHE)
-    overlap = train_contract["episode_ids"] & heldout_contract["episode_ids"]
-    if overlap:
-        raise RuntimeError(f"train/held-out episode leakage: {sorted(overlap)}")
-    if train_contract["supine_states"] == 0 or heldout_contract["supine_states"] == 0:
-        raise RuntimeError("both caches must contain supine states")
-    if train_contract["urdf"] != heldout_contract["urdf"]:
-        raise RuntimeError("train and held-out caches were built on different robot assets")
-
-    train_environment = environment | {"ASIMOV_GETUP_CACHE": str(TRAIN_CACHE)}
+    if CANONICAL:
+        train_contract = {
+            "path": None,
+            "sha256": None,
+            "states": 1,
+            "supine_states": 1,
+            "episode_ids": set(),
+            "categories": ["supine"],
+            "urdf": "task-owned fixed canonical pose",
+        }
+        heldout_contract = dict(train_contract)
+        train_environment = environment.copy()
+        heldout_environment = environment.copy()
+    else:
+        train_contract = _cache_contract(TRAIN_CACHE)
+        heldout_contract = _cache_contract(HELDOUT_CACHE)
+        overlap = train_contract["episode_ids"] & heldout_contract["episode_ids"]
+        if overlap:
+            raise RuntimeError(f"train/held-out episode leakage: {sorted(overlap)}")
+        if train_contract["supine_states"] == 0 or heldout_contract["supine_states"] == 0:
+            raise RuntimeError("both caches must contain supine states")
+        if train_contract["urdf"] != heldout_contract["urdf"]:
+            raise RuntimeError("train and held-out caches were built on different robot assets")
+        train_environment = environment | {"ASIMOV_GETUP_CACHE": str(TRAIN_CACHE)}
+        heldout_environment = environment | {"ASIMOV_GETUP_CACHE": str(HELDOUT_CACHE)}
     _run(
         [
             str(ISAACLAB_LAUNCHER),
@@ -146,7 +169,6 @@ def main() -> None:
     if not checkpoints:
         raise RuntimeError(f"training wrote no checkpoints under {run_dir}")
 
-    heldout_environment = environment | {"ASIMOV_GETUP_CACHE": str(HELDOUT_CACHE)}
     points = []
     for checkpoint in checkpoints:
         iteration = _checkpoint_iteration(checkpoint)
@@ -183,6 +205,10 @@ def main() -> None:
                 "thermal_proxy_peak_max": overall.get("thermal_proxy_peak_max"),
                 "peak_nonfoot_force_n_max": overall.get("peak_nonfoot_force_n_max"),
                 "action_jitter_rms_mean": overall.get("action_jitter_rms_mean"),
+                "pelvis_height_peak_max_m": overall.get("pelvis_height_peak_max_m"),
+                "torso_tilt_min_rad": overall.get("torso_tilt_min_rad"),
+                "torso_clearance_peak_max_m": overall.get("torso_clearance_peak_max_m"),
+                "feet_to_pelvis_xy_min_m": overall.get("feet_to_pelvis_xy_min_m"),
             }
         )
 
@@ -193,7 +219,12 @@ def main() -> None:
         "train_cache": {key: value for key, value in train_contract.items() if key != "episode_ids"},
         "heldout_cache": {key: value for key, value in heldout_contract.items() if key != "episode_ids"},
         "episode_overlap": 0,
-        "assistance_contract": "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay",
+        "assistance_contract": (
+            "shared_scalar_threshold_decay"
+            if CANONICAL
+            else "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay"
+        ),
+        "pose_contract": "fixed_canonical_supine" if CANONICAL else "walking_fall_cache",
         "points": points,
     }
     (OUTPUT_ROOT / "learning-curve.json").write_text(json.dumps(learning_curve, indent=2) + "\n")
@@ -230,7 +261,12 @@ def main() -> None:
         "train_supine_states": train_contract["supine_states"],
         "heldout_supine_states": heldout_contract["supine_states"],
         "episode_overlap": 0,
-        "assistance_contract": "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay",
+        "assistance_contract": (
+            "shared_scalar_threshold_decay"
+            if CANONICAL
+            else "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay"
+        ),
+        "pose_contract": "fixed_canonical_supine" if CANONICAL else "walking_fall_cache",
         "final_checkpoint_sha256": _sha256(OUTPUT_ROOT / "model_final.pt"),
     }
     (OUTPUT_ROOT / "experiment-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
