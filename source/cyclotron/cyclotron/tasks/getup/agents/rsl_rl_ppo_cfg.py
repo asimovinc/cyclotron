@@ -72,6 +72,16 @@ class Asimov1GetUpPPORunnerCfg(RslRlOnPolicyRunnerCfg):
 
 
 @configclass
+class Asimov1GetUpSupineStage1PPORunnerCfg(Asimov1GetUpPPORunnerCfg):
+    """Short Stage-I run with checkpoints dense enough to expose the learning curve."""
+
+    max_iterations = 500
+    save_interval = 50
+    experiment_name = "asimov1_getup_supine_stage1"
+    run_name = "walking_falls"
+
+
+@configclass
 class Asimov1GetUpStageBPPORunnerCfg(Asimov1GetUpPPORunnerCfg):
     """Stage B fine-tune: warm-started from a Stage A checkpoint via ``agents/warm_start.py``.
 

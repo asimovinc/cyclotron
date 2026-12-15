@@ -105,6 +105,35 @@ experiment variable: start with 256, then compare 1k, 4k and 16k against the
 same held-out walking-induced falls instead of assuming the historical 120k
 run is a universal requirement.
 
+### First walking-fall supine pilot (2026-12-15)
+
+The first bounded learning experiment used 148 supine training states and 35
+episode-disjoint held-out supine states from the 256-state walking-fall cache:
+
+```bash
+python scripts/getup/run_supine_stage1_experiment.py
+```
+
+The governed run trained 256 environments for 500 PPO iterations and evaluated
+checkpoints every 50 iterations.  Every held-out evaluation maps one environment
+to one cached pose (`cache_assignment="round_robin"`), disables pose mirroring
+and xy augmentation, uses zero assist, and applies the exact action contract
+saved beside that checkpoint.
+
+The result was **0 / 35 stable unassisted stands at every checkpoint**.  During
+training, deterministic success with assistance peaked at 13.15%, pelvis height
+reached 0.60 m, and unassisted success remained 0%.  The assistance curriculum
+therefore never left its initial full-support stage.  A replay of the final
+checkpoint shows the policy curling its legs above the torso while remaining
+supine, not a near-standing motion.
+
+This is evidence against simply increasing cache size or training this exact
+curriculum longer.  The next experiment should expose zero-assist attempts from
+the beginning and anneal assistance on a schedule (or use a fixed mixture of
+assist levels), then compare against the same 35 held-out poses.  The pilot's
+purpose was to make that curriculum failure visible before scaling to 4096
+environments or multiple pose categories.
+
 To inspect the collected distribution, replay selected episode IDs from
 `fall-episodes.pt` with the collector's visual-audit flags.  The replay uses
 the original command, disturbance timing and seed, then refuses the result

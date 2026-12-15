@@ -721,6 +721,7 @@ def reset_fallen_state(
     mid_fall_lin_vel_range: tuple[float, float] = (0.3, 1.2),
     mid_fall_ang_vel: float = 0.5,
     include_held: bool = True,
+    cache_assignment: str = "random",
     allow_asset_mismatch: bool = False,
     asset_name: str = "robot",
 ) -> None:
@@ -749,6 +750,9 @@ def reset_fallen_state(
     Args:
         assignment: ``"random"`` (i.i.d. draws from ``category_probs``) or ``"round_robin"`` (env i gets the
             (i mod K)-th category with non-zero probability; deterministic equal split for evaluation).
+        cache_assignment: ``"random"`` samples cached states with replacement. ``"round_robin"`` maps env i to
+            the i-th state within its selected category, which lets a held-out cache be evaluated exactly once when
+            the number of environments equals that category's state count.
         include_held: also sample posture-held cache states (see :func:`load_fallen_cache`). With False the
             kneeling category is empty in the v1 cache (Asimov cannot kneel limp) and its probability is dropped.
         allow_asset_mismatch: load a cache built on a different spawn URDF (warns loudly) instead of raising.
@@ -816,7 +820,13 @@ def reset_fallen_state(
         m = m | (cache.count[c] == 0)
         src = torch.where(m, pc, c)
         cnt_src = cache.count[src].clamp(min=1)
-        idx = cache.start[src] + (torch.rand(n, device=dev) * cnt_src).long().clamp(max=cnt_src - 1)
+        if cache_assignment == "random":
+            local_idx = (torch.rand(n, device=dev) * cnt_src).long().clamp(max=cnt_src - 1)
+        elif cache_assignment == "round_robin":
+            local_idx = env_ids % cnt_src
+        else:
+            raise ValueError(f"unknown cache_assignment '{cache_assignment}'")
+        idx = cache.start[src] + local_idx
         idx = idx.clamp(max=cache.num_states - 1)
         perm = env.__dict__.get("_getup_mirror_perm")
         if perm is None:

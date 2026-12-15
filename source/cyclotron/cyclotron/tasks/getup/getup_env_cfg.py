@@ -682,6 +682,41 @@ class Asimov1GetUpSupineSmokeEnvCfg(Asimov1GetUpEnvCfg):
         self.curriculum = None
 
 
+@configclass
+class Asimov1GetUpSupineStage1EnvCfg(Asimov1GetUpEnvCfg):
+    """Stage-I discovery on walking-induced face-up falls.
+
+    The cache path still comes from ``ASIMOV_GETUP_CACHE`` so the governed job
+    can mount the training split without embedding a host path in the task.
+    Only supine states are eligible, and category reweighting is disabled
+    because there is intentionally no second category to rebalance against.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 256
+        self.events.reset_fallen.params["category_probs"] = {
+            category: float(category == "supine") for category in DEFAULT_CATEGORY_PROBS
+        }
+        self.curriculum.categories = None
+        self.curriculum.persist.params["save_interval"] = 50
+
+
+@configclass
+class Asimov1GetUpSupineStage1EnvCfg_PLAY(Asimov1GetUpEnvCfg_PLAY):
+    """Noise-free, zero-assist evaluation on the held-out supine cache."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.reset_fallen.params["category_probs"] = {
+            category: float(category == "supine") for category in DEFAULT_CATEGORY_PROBS
+        }
+        self.events.reset_fallen.params["assignment"] = "round_robin"
+        self.events.reset_fallen.params["cache_assignment"] = "round_robin"
+        self.events.reset_fallen.params["mirror_prob"] = 0.0
+        self.events.reset_fallen.params["xy_range"] = 0.0
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Stage B fine-tune: resumes from a Stage A checkpoint (see agents/warm_start.py)
 # ---------------------------------------------------------------------------------------------------------------------
