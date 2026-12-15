@@ -113,6 +113,16 @@ class Asimov1GetUpSupineCanonicalTorsoShapedPPORunnerCfg(Asimov1GetUpSupineCanon
 
 
 @configclass
+class Asimov1GetUpSupineReferenceTrackPPORunnerCfg(Asimov1GetUpPPORunnerCfg):
+    """Stage-II tracking budget for the HumanUP-derived Asimov reference."""
+
+    max_iterations = 5000
+    save_interval = 250
+    experiment_name = "asimov1_getup_supine_reference_track"
+    run_name = "humanup_retarget"
+
+
+@configclass
 class Asimov1GetUpStageBPPORunnerCfg(Asimov1GetUpPPORunnerCfg):
     """Stage B fine-tune: warm-started from a Stage A checkpoint via ``agents/warm_start.py``.
 

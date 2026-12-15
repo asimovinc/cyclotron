@@ -1,0 +1,323 @@
+{
+  "spec_version": 1,
+  "task": "Asimov1-GetUp",
+  "checkpoint": "/asimov/logs/asimov1_getup/2026-10-01_08-23-55/model_23745.pt",
+  "git_commit": "695ceba93f6a2fb99be03a5854d94bc55f3df1be",
+  "exported_at": "2026-10-01T10:51:32+00:00",
+  "onnx": {
+    "input": {
+      "name": "obs",
+      "shape": [
+        1,
+        375
+      ],
+      "dtype": "float32"
+    },
+    "output": {
+      "name": "actions",
+      "shape": [
+        1,
+        23
+      ],
+      "dtype": "float32"
+    },
+    "normalization": "baked into the graph (feed raw, scaled observations)",
+    "deterministic": true
+  },
+  "rate_hz": 50.0,
+  "physics_dt": 0.005,
+  "observation": {
+    "dim": 375,
+    "history_length": 5,
+    "layout": "term-major: for each term in order, its last history_length values oldest -> newest, flattened. After a (re)start, every history slot is filled with the first value.",
+    "terms": [
+      {
+        "name": "base_ang_vel",
+        "dim": 3,
+        "scale": 0.25,
+        "meaning": "IMU gyro, base frame, rad/s (sensor imu_ang_vel on site imu_in_pelvis)",
+        "train_noise": [
+          -0.05,
+          0.05
+        ],
+        "train_delay_policy_steps": [
+          0,
+          1
+        ]
+      },
+      {
+        "name": "projected_gravity",
+        "dim": 3,
+        "scale": 1.0,
+        "meaning": "unit gravity vector in the pelvis frame; upright = (0, 0, -1)",
+        "train_noise": [
+          -0.05,
+          0.05
+        ],
+        "train_delay_policy_steps": [
+          0,
+          2
+        ]
+      },
+      {
+        "name": "joint_pos",
+        "dim": 23,
+        "scale": 1.0,
+        "meaning": "joint position minus default_joint_pos, rad, in obs_joint_order",
+        "train_noise": [
+          -0.01,
+          0.01
+        ],
+        "train_delay_policy_steps": [
+          0,
+          0
+        ]
+      },
+      {
+        "name": "joint_vel",
+        "dim": 23,
+        "scale": 0.10000000149011612,
+        "meaning": "joint velocity, rad/s, in obs_joint_order",
+        "train_noise": [
+          -0.5,
+          0.5
+        ],
+        "train_delay_policy_steps": [
+          0,
+          0
+        ]
+      },
+      {
+        "name": "actions",
+        "dim": 23,
+        "scale": 1.0,
+        "meaning": "raw policy output applied on the previous step (0 before safe-fall triggers)",
+        "train_noise": null,
+        "train_delay_policy_steps": [
+          0,
+          0
+        ]
+      }
+    ],
+    "obs_joint_order": [
+      "left_hip_pitch_joint",
+      "left_hip_roll_joint",
+      "right_hip_pitch_joint",
+      "right_hip_roll_joint",
+      "waist_yaw_joint",
+      "right_shoulder_pitch_joint",
+      "right_shoulder_roll_joint",
+      "left_shoulder_pitch_joint",
+      "left_shoulder_roll_joint",
+      "left_hip_yaw_joint",
+      "left_knee_joint",
+      "right_hip_yaw_joint",
+      "right_knee_joint",
+      "right_shoulder_yaw_joint",
+      "right_elbow_joint",
+      "left_shoulder_yaw_joint",
+      "left_elbow_joint",
+      "left_ankle_pitch_joint",
+      "left_ankle_roll_joint",
+      "right_ankle_pitch_joint",
+      "right_ankle_roll_joint",
+      "right_wrist_yaw_joint",
+      "left_wrist_yaw_joint"
+    ]
+  },
+  "action": {
+    "dim": 23,
+    "joint_order": [
+      "left_hip_pitch_joint",
+      "left_hip_roll_joint",
+      "left_hip_yaw_joint",
+      "left_knee_joint",
+      "left_ankle_pitch_joint",
+      "left_ankle_roll_joint",
+      "right_hip_pitch_joint",
+      "right_hip_roll_joint",
+      "right_hip_yaw_joint",
+      "right_knee_joint",
+      "right_ankle_pitch_joint",
+      "right_ankle_roll_joint",
+      "waist_yaw_joint",
+      "right_shoulder_pitch_joint",
+      "right_shoulder_roll_joint",
+      "right_shoulder_yaw_joint",
+      "right_elbow_joint",
+      "right_wrist_yaw_joint",
+      "left_shoulder_pitch_joint",
+      "left_shoulder_roll_joint",
+      "left_shoulder_yaw_joint",
+      "left_elbow_joint",
+      "left_wrist_yaw_joint"
+    ],
+    "scale": 0.25,
+    "offset": "default_joint_pos",
+    "target": "q_target = default_joint_pos + scale * action",
+    "clip": null
+  },
+  "default_joint_pos": {
+    "left_hip_pitch_joint": -0.15000000596046448,
+    "left_hip_roll_joint": 0.0,
+    "left_hip_yaw_joint": 0.0,
+    "left_knee_joint": 0.44999998807907104,
+    "left_ankle_pitch_joint": -0.30000001192092896,
+    "left_ankle_roll_joint": 0.0,
+    "right_hip_pitch_joint": 0.15000000596046448,
+    "right_hip_roll_joint": 0.0,
+    "right_hip_yaw_joint": 0.0,
+    "right_knee_joint": -0.44999998807907104,
+    "right_ankle_pitch_joint": 0.30000001192092896,
+    "right_ankle_roll_joint": 0.0,
+    "waist_yaw_joint": 0.0,
+    "right_shoulder_pitch_joint": 0.25,
+    "right_shoulder_roll_joint": 0.05000000074505806,
+    "right_shoulder_yaw_joint": 0.0,
+    "right_elbow_joint": -0.4000000059604645,
+    "right_wrist_yaw_joint": 0.0,
+    "left_shoulder_pitch_joint": -0.25,
+    "left_shoulder_roll_joint": -0.05000000074505806,
+    "left_shoulder_yaw_joint": 0.0,
+    "left_elbow_joint": 0.4000000059604645,
+    "left_wrist_yaw_joint": 0.0
+  },
+  "torque_cap_fraction": 1.0,
+  "torque_cap_note": "trained with motor torque limited to torque_cap_fraction x effort_limit; set the same limit on the robot",
+  "pd_gains": {
+    "hip_pitch": {
+      "joints": [
+        ".*_hip_pitch_joint"
+      ],
+      "kp": 150.0,
+      "kd": 5.0,
+      "effort_limit": 40.0,
+      "peak_torque": 120.0,
+      "velocity_limit": 12.57,
+      "armature": 0.0698,
+      "friction": 0.7
+    },
+    "waist": {
+      "joints": [
+        "waist_yaw_joint"
+      ],
+      "kp": 65.0,
+      "kd": 5.0,
+      "effort_limit": 40.0,
+      "peak_torque": 120.0,
+      "velocity_limit": 12.57,
+      "armature": 0.0698,
+      "friction": 0.7
+    },
+    "hip_roll": {
+      "joints": [
+        ".*_hip_roll_joint"
+      ],
+      "kp": 150.0,
+      "kd": 5.0,
+      "effort_limit": 30.0,
+      "peak_torque": 90.0,
+      "velocity_limit": 3.98,
+      "armature": 0.14,
+      "friction": 0.2
+    },
+    "shoulder_pitch": {
+      "joints": [
+        ".*_shoulder_pitch_joint"
+      ],
+      "kp": 57.0,
+      "kd": 5.0,
+      "effort_limit": 30.0,
+      "peak_torque": 90.0,
+      "velocity_limit": 3.98,
+      "armature": 0.14,
+      "friction": 0.2
+    },
+    "hip_yaw": {
+      "joints": [
+        ".*_hip_yaw_joint"
+      ],
+      "kp": 150.0,
+      "kd": 5.0,
+      "effort_limit": 20.0,
+      "peak_torque": 60.0,
+      "velocity_limit": 5.45,
+      "armature": 0.0687,
+      "friction": 0.7
+    },
+    "shoulder_yaw": {
+      "joints": [
+        ".*_shoulder_yaw_joint"
+      ],
+      "kp": 96.0,
+      "kd": 5.0,
+      "effort_limit": 20.0,
+      "peak_torque": 60.0,
+      "velocity_limit": 5.45,
+      "armature": 0.0687,
+      "friction": 0.7
+    },
+    "knee": {
+      "joints": [
+        ".*_knee_joint"
+      ],
+      "kp": 150.0,
+      "kd": 5.0,
+      "effort_limit": 25.0,
+      "peak_torque": 75.0,
+      "velocity_limit": 12.25,
+      "armature": 0.033,
+      "friction": 0.7
+    },
+    "shoulder_roll": {
+      "joints": [
+        ".*_shoulder_roll_joint"
+      ],
+      "kp": 86.0,
+      "kd": 5.0,
+      "effort_limit": 25.0,
+      "peak_torque": 75.0,
+      "velocity_limit": 12.25,
+      "armature": 0.033,
+      "friction": 0.7
+    },
+    "ankle_pitch": {
+      "joints": [
+        ".*_ankle_pitch_joint"
+      ],
+      "kp": 110.0,
+      "kd": 5.0,
+      "effort_limit": 40.0,
+      "peak_torque": 145.4,
+      "velocity_limit": 9.32,
+      "armature": 0.0484,
+      "friction": 0.4
+    },
+    "ankle_roll": {
+      "joints": [
+        ".*_ankle_roll_joint"
+      ],
+      "kp": 110.0,
+      "kd": 5.0,
+      "effort_limit": 17.0,
+      "peak_torque": 57.6,
+      "velocity_limit": 9.32,
+      "armature": 0.0484,
+      "friction": 0.4
+    },
+    "elbow_wrist": {
+      "joints": [
+        ".*_elbow_joint",
+        ".*_wrist_yaw_joint"
+      ],
+      "kp": 40.0,
+      "kd": 2.0,
+      "effort_limit": 12.0,
+      "peak_torque": 36.0,
+      "velocity_limit": 9.32,
+      "armature": 0.0242,
+      "friction": 0.4
+    }
+  },
+  "motor_model": "tau = clip(kp*(q_target-q) - kd*qd, lo, hi) with hi = min(effort_limit, peak_torque*(1 - qd/velocity_limit)), lo = max(-effort_limit, -peak_torque*(1 + qd/velocity_limit)), qd first clipped to +-velocity_limit*(1 + effort_limit/peak_torque) (mjlab dc_motor_clip)"
+}

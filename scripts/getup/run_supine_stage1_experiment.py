@@ -9,9 +9,19 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import torch
+
+# This orchestration file is launched directly rather than through the installed Cyclotron package.  Put the source
+# tree on the import path before loading the Torch-only warm-start helper; subprocesses receive the same path through
+# ``PYTHONPATH`` below.
+_CYCLOTRON_SOURCE = Path("/workspace/cyclotron/source/cyclotron")
+if _CYCLOTRON_SOURCE.exists():
+    sys.path.insert(0, str(_CYCLOTRON_SOURCE))
+
+from cyclotron.tasks.getup.agents.warm_start import build as build_warm_start
 
 OUTPUT_ROOT = Path("/outputs")
 TRAIN_CACHE = Path("/inputs/fallen-train.pt")
@@ -21,19 +31,29 @@ TRAIN_SCRIPT = Path("/workspace/cyclotron/scripts/rsl_rl/train.py")
 EVALUATE_SCRIPT = Path("/workspace/cyclotron/scripts/getup/evaluate_supine_stage1.py")
 ASSIST_BANDS = os.environ.get("EPSILON_SUPINE_ASSIST_BANDS") == "1"
 TORSO_SHAPED = os.environ.get("EPSILON_SUPINE_TORSO_SHAPED") == "1"
-ZERO_ASSIST = TORSO_SHAPED or os.environ.get("EPSILON_SUPINE_ZERO_ASSIST") == "1"
+REFERENCE_TRACK = os.environ.get("EPSILON_SUPINE_REFERENCE_TRACK") == "1"
+ZERO_ASSIST = REFERENCE_TRACK or TORSO_SHAPED or os.environ.get("EPSILON_SUPINE_ZERO_ASSIST") == "1"
 CANONICAL = ZERO_ASSIST or os.environ.get("EPSILON_SUPINE_CANONICAL") == "1"
 REUSE_EXPERIMENT = os.environ.get("EPSILON_SUPINE_REUSE_EXPERIMENT") == "1"
+WARM_START_SOURCE = os.environ.get("EPSILON_SUPINE_WARM_START_SOURCE")
 TRAIN_TASK = (
-    "Asimov1-GetUp-Supine-Canonical-TorsoShaped-v0"
+    "Asimov1-GetUp-Supine-ReferenceTrack-v0"
+    if REFERENCE_TRACK
+    else "Asimov1-GetUp-Supine-Canonical-TorsoShaped-v0"
     if TORSO_SHAPED
     else "Asimov1-GetUp-Supine-Canonical-ZeroAssist-v0" if ZERO_ASSIST
     else "Asimov1-GetUp-Supine-Canonical-v0" if CANONICAL
     else "Asimov1-GetUp-Supine-AssistBands-v0" if ASSIST_BANDS else "Asimov1-GetUp-Supine-Stage1-v0"
 )
-PLAY_TASK = "Asimov1-GetUp-Supine-Canonical-Play-v0" if CANONICAL else "Asimov1-GetUp-Supine-Stage1-Play-v0"
+PLAY_TASK = (
+    "Asimov1-GetUp-Supine-ReferenceTrack-Play-v0"
+    if REFERENCE_TRACK
+    else "Asimov1-GetUp-Supine-Canonical-Play-v0" if CANONICAL else "Asimov1-GetUp-Supine-Stage1-Play-v0"
+)
 EXPERIMENT_NAME = (
-    "asimov1_getup_supine_canonical_torso_shaped"
+    "asimov1_getup_supine_reference_track"
+    if REFERENCE_TRACK
+    else "asimov1_getup_supine_canonical_torso_shaped"
     if TORSO_SHAPED
     else "asimov1_getup_supine_canonical_zero_assist" if ZERO_ASSIST
     else "asimov1_getup_supine_canonical" if CANONICAL
@@ -121,7 +141,8 @@ def main() -> None:
     environment["OMNI_KIT_ACCEPT_EULA"] = "yes"
     preflight = environment.get("EPSILON_SUPINE_STAGE1_PREFLIGHT") == "1"
     num_envs = 32 if preflight else 256
-    training_iterations = 1 if preflight else 500
+    default_iterations = 5000 if REFERENCE_TRACK else 500
+    training_iterations = 1 if preflight else int(environment.get("EPSILON_SUPINE_ITERATIONS", default_iterations))
     evaluation_episodes = 1 if CANONICAL else 4 if preflight else 35
 
     if CANONICAL:
@@ -152,21 +173,29 @@ def main() -> None:
     if REUSE_EXPERIMENT:
         run_root = Path("/experiment/logs/rsl_rl") / EXPERIMENT_NAME
     else:
+        warm_start = None
+        if WARM_START_SOURCE:
+            warm_start = OUTPUT_ROOT / "model_reference_warmstart.pt"
+            receipt = build_warm_start(WARM_START_SOURCE, str(warm_start), std=0.20, lr=3.0e-4)
+            print(f"[supine-stage1] warm start: {json.dumps(receipt, sort_keys=True)}", flush=True)
+        command = [
+            str(ISAACLAB_LAUNCHER),
+            "-p",
+            str(TRAIN_SCRIPT),
+            "--task",
+            TRAIN_TASK,
+            "--num_envs",
+            str(num_envs),
+            "--max_iterations",
+            str(training_iterations),
+            "--seed",
+            "42",
+            "--headless",
+        ]
+        if warm_start is not None:
+            command.extend(["--checkpoint", str(warm_start)])
         _run(
-            [
-                str(ISAACLAB_LAUNCHER),
-                "-p",
-                str(TRAIN_SCRIPT),
-                "--task",
-                TRAIN_TASK,
-                "--num_envs",
-                str(num_envs),
-                "--max_iterations",
-                str(training_iterations),
-                "--seed",
-                "42",
-                "--headless",
-            ],
+            command,
             train_environment,
         )
         run_root = OUTPUT_ROOT / "logs" / "rsl_rl" / EXPERIMENT_NAME
@@ -231,7 +260,9 @@ def main() -> None:
         "heldout_cache": {key: value for key, value in heldout_contract.items() if key != "episode_ids"},
         "episode_overlap": 0,
         "assistance_contract": (
-            "disabled_train_and_evaluation_torso_shaped"
+            "disabled_train_and_evaluation_reference_tracking"
+            if REFERENCE_TRACK
+            else "disabled_train_and_evaluation_torso_shaped"
             if TORSO_SHAPED
             else "disabled_train_and_evaluation" if ZERO_ASSIST
             else "shared_scalar_threshold_decay" if CANONICAL
@@ -264,6 +295,7 @@ def main() -> None:
         "status": "succeeded",
         "preflight": preflight,
         "reused_training_artifact": REUSE_EXPERIMENT,
+        "warm_start_source": WARM_START_SOURCE,
         "training_iterations": training_iterations,
         "num_envs": num_envs,
         "checkpoint_count": len(checkpoints),

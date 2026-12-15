@@ -41,6 +41,7 @@ from .curriculums import *  # noqa: F401, F403
 from .limp import *  # noqa: F401, F403
 from .observations import *  # noqa: F401, F403
 from .resets import *  # noqa: F401, F403
+from .reference import *  # noqa: F401, F403
 from .rewards import *  # noqa: F401, F403
 
 # get-up env terms

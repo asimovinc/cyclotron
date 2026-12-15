@@ -236,6 +236,52 @@ than asking them to invent the contact transition from scratch.  Only after a
 seeded canonical rise succeeds should the reset distribution expand back to the
 148 training supines and the fixed 35-pose held-out exam.
 
+### Asimov-specific rise seed
+
+The public OpenHorizon Asimov 1 get-up controller provides the missing feasible
+motion.  Cyclotron preserves the exact Apache-2.0 release under
+`source/cyclotron/cyclotron/tasks/getup/policies/openhorizon/`, including the
+ONNX controller, its complete observation/action/motor specification, the
+standalone MuJoCo runner, source revision and byte hashes.  The imported policy
+uses all 23 Asimov joints at 50 Hz and targets the same default standing pose as
+the published walking controller.
+
+Independent validation used two gates:
+
+- The upstream MuJoCo runner recovered **50 / 50** random fallen states and
+  held torso upright plus pelvis above 0.55 m for two continuous seconds.
+- `validate_openhorizon_heldout.py` reset the same policy into the 35
+  episode-disjoint walking-induced supine states.  **34 / 35 (97.1%)** passed
+  Cyclotron's stricter gate: pelvis at least 0.491 m, torso within 0.35 rad of
+  vertical, both ankle contacts, root speed below 0.3 m/s, held for one second.
+  Median gate entry was 1.58 s and median accepted completion was 2.56 s.  The
+  single failure was source episode 129, which remained down.
+
+The first successful held-out rollout is preserved as a time-indexed NPZ with
+MuJoCo `qpos`, `qvel`, policy actions, torso tilt, pelvis height, foot support,
+root speed and acceptance hold time.  This is the Stage-II seed that the failed
+G1 retarget could not provide.
+
+This is not yet an Isaac or hardware acceptance result.  The validation runs
+the exact Asimov MJCF through the upstream MuJoCo collision overlay and motor
+model; the held-out initial states originate in Isaac, but the rollout physics
+does not.  The next integration gate is to expose the 375-value ONNX observation
+contract in Isaac, replay the fixed 35-pose exam there, then use the successful
+trajectory for perturbation/tracking only if cross-engine behavior remains
+valid.  Hardware remains blocked on the robot's fall-fault/control-latch
+contract and requires a gantry, reduced limits and an operator on the e-stop.
+
+Reproduce the MuJoCo exam after exporting the held-out supines to the plain NPZ
+contract:
+
+```bash
+python scripts/getup/validate_openhorizon_heldout.py \
+    --policy-root source/cyclotron/cyclotron/tasks/getup/policies/openhorizon \
+    --cache <heldout-supine-35.npz> --output-dir <validation-output> \
+    --mjcf third_party/asimov-1/sim-model/xmls/asimov_1.xml \
+    --video <validation-output>/heldout-first-success.mp4
+```
+
 To inspect the collected distribution, replay selected episode IDs from
 `fall-episodes.pt` with the collector's visual-audit flags.  The replay uses
 the original command, disturbance timing and seed, then refuses the result

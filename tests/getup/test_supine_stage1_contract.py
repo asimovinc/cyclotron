@@ -1,10 +1,15 @@
+import hashlib
+from pathlib import Path
+
 import torch
 
+from cyclotron.assets.robots.asimov_1 import ASIMOV_1_JOINT_NAMES
 from cyclotron.tasks.getup.agents.rsl_rl_ppo_cfg import (
     Asimov1GetUpSupineAssistBandsPPORunnerCfg,
     Asimov1GetUpSupineCanonicalPPORunnerCfg,
     Asimov1GetUpSupineCanonicalZeroAssistPPORunnerCfg,
     Asimov1GetUpSupineCanonicalTorsoShapedPPORunnerCfg,
+    Asimov1GetUpSupineReferenceTrackPPORunnerCfg,
     Asimov1GetUpSupineStage1PPORunnerCfg,
 )
 from cyclotron.tasks.getup.getup_env_cfg import (
@@ -13,11 +18,14 @@ from cyclotron.tasks.getup.getup_env_cfg import (
     Asimov1GetUpSupineCanonicalEnvCfg_PLAY,
     Asimov1GetUpSupineCanonicalZeroAssistEnvCfg,
     Asimov1GetUpSupineCanonicalTorsoShapedEnvCfg,
+    Asimov1GetUpSupineReferenceTrackEnvCfg,
+    Asimov1GetUpSupineReferenceTrackEnvCfg_PLAY,
     Asimov1GetUpSupineStage1EnvCfg,
     Asimov1GetUpSupineStage1EnvCfg_PLAY,
 )
 from cyclotron.tasks.getup.mdp.assist import AssistForceAction
 from cyclotron.tasks.getup.mdp.resets import reset_fixed_supine_state
+from cyclotron.tasks.getup.mdp.reference import load_reference, reset_reference_supine_state
 from cyclotron.tasks.getup.mdp.rewards import _torso_rise_quality_from_measurements
 
 
@@ -162,3 +170,51 @@ def test_torso_shaped_discovery_changes_only_the_reward_contract():
     assert runner.max_iterations == 500
     assert runner.save_interval == 50
     assert runner.experiment_name == "asimov1_getup_supine_canonical_torso_shaped"
+
+
+def test_humanup_reference_is_asimov_ordered_and_ends_at_the_standing_pose():
+    """The immutable reference must cover every Asimov joint and end at the robot's own stable default pose."""
+    joint_pos, height_progress, joint_names = load_reference()
+
+    assert joint_pos.shape == (58, 23)
+    assert height_progress.shape == (58,)
+    assert tuple(joint_names) == tuple(ASIMOV_1_JOINT_NAMES)
+    assert height_progress[0] == 0.0
+    assert height_progress[-1] == 1.0
+    assert joint_pos[:, joint_names.index("right_wrist_yaw_joint")].max() == 0.0
+    assert joint_pos[:, joint_names.index("left_wrist_yaw_joint")].max() == 0.0
+
+
+def test_openhorizon_getup_policy_matches_the_reviewed_public_revision():
+    """The imported Asimov-specific controller and interface must remain byte-identical to the reviewed release."""
+    root = Path(__file__).resolve().parents[2] / "source/cyclotron/cyclotron/tasks/getup/policies/openhorizon"
+    expected = {
+        "policies/getup.onnx": "aa43dfcbae7bdee333c97202b6159642c4c6ad0612ba85b853a7952d6ef6c717",
+        "policies/getup_policy_spec.json": "d14a63107d900b9cfa0bceac6d0e8d0e28fedaa6234fca29c9ef63a03b06137c",
+        "run_policy_mujoco.py": "a9743c6e99eefe26bf667bc305ee9b21a6fa45211d28357c2da5b7527e09bc19",
+    }
+    for relative_path, expected_hash in expected.items():
+        assert hashlib.sha256((root / relative_path).read_bytes()).hexdigest() == expected_hash
+
+
+def test_reference_tracking_keeps_zero_assist_physics_and_exposes_a_moving_target():
+    """Stage-II imitation supplies a reference signal without restoring the support harness."""
+    env_cfg = Asimov1GetUpSupineReferenceTrackEnvCfg()
+    play_cfg = Asimov1GetUpSupineReferenceTrackEnvCfg_PLAY()
+    runner = Asimov1GetUpSupineReferenceTrackPPORunnerCfg()
+
+    assert env_cfg.events.reset_fallen.func is reset_reference_supine_state
+    assert env_cfg.actions.assist.initial_scale == 0.0
+    assert env_cfg.actions.assist.unassisted_fraction == 1.0
+    assert env_cfg.curriculum.assist is None
+    assert env_cfg.observations.policy.reference_phase.func.__name__ == "reference_phase"
+    assert env_cfg.observations.policy.reference_joint_error.func.__name__ == "reference_joint_error_obs"
+    assert env_cfg.rewards.reference_joint_tracking.weight == 16.0
+    assert env_cfg.rewards.reference_torso_height.weight == 4.0
+    assert env_cfg.rewards.reference_torso_tilt.func.__name__ == "reference_torso_tilt_tracking"
+    assert env_cfg.rewards.reference_torso_tilt.weight == 12.0
+    assert play_cfg.scene.num_envs == 1
+    assert play_cfg.observations.policy.enable_corruption is False
+    assert play_cfg.curriculum is None
+    assert runner.max_iterations == 5000
+    assert runner.save_interval == 250

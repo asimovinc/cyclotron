@@ -85,6 +85,8 @@ try:
     from cyclotron.tasks.getup import symmetry as _sym
 
     _sym.register_mirror_rule("limp_remaining", _sym.Invariant())
+    _sym.register_mirror_rule("reference_phase", _sym.Invariant())
+    _sym.register_mirror_rule("reference_joint_error", _sym.JointMirror(-1.0, tuple(ASIMOV_1_JOINT_NAMES)))
 except (ImportError, AttributeError):  # pragma: no cover - symmetry module missing
     pass
 
@@ -755,6 +757,51 @@ class Asimov1GetUpSupineCanonicalTorsoShapedEnvCfg(Asimov1GetUpSupineCanonicalZe
             weight=8.0,
             params={"min_height": 0.08, "target_height": 0.55, "upright_floor": 0.2},
         )
+
+
+@configclass
+class Asimov1GetUpSupineReferenceTrackEnvCfg(Asimov1GetUpSupineCanonicalZeroAssistEnvCfg):
+    """Track a retargeted HumanUP rise while Asimov remains fully responsible for contact and support.
+
+    The actor observes the current reference phase and joint-position error.  Those terms describe a moving target,
+    not actuator commands: the policy still emits the normal relative joint action and can depart from the source
+    motion wherever Asimov's morphology or contacts require it.  Success remains the ordinary unassisted standing
+    gate rather than imitation score.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.episode_length_s = 10.0
+        self.events.reset_fallen = EventTerm(func=mdp.reset_reference_supine_state, mode="reset", params={})
+        for group in (self.observations.policy, self.observations.critic):
+            group.reference_phase = ObsTerm(func=mdp.reference_phase)
+            group.reference_joint_error = ObsTerm(func=mdp.reference_joint_error_obs)
+        self.rewards.reference_joint_tracking = RewTerm(
+            func=mdp.reference_joint_tracking,
+            weight=16.0,
+            params={"sigma": 0.20},
+        )
+        self.rewards.reference_torso_height = RewTerm(
+            func=mdp.reference_torso_height_tracking,
+            weight=4.0,
+            params={"min_height": 0.08, "target_height": 0.55, "sigma": 0.10},
+        )
+        self.rewards.reference_torso_tilt = RewTerm(
+            func=mdp.reference_torso_tilt_tracking,
+            weight=12.0,
+            params={"sigma": 0.25},
+        )
+
+
+@configclass
+class Asimov1GetUpSupineReferenceTrackEnvCfg_PLAY(Asimov1GetUpSupineReferenceTrackEnvCfg):
+    """Noise-free one-environment acceptance replay for the retargeted reference policy."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 1
+        self.observations.policy.enable_corruption = False
+        self.curriculum = None
 
 
 @configclass
