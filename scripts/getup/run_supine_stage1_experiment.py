@@ -19,9 +19,10 @@ HELDOUT_CACHE = Path("/inputs/fallen-heldout.pt")
 ISAACLAB_LAUNCHER = Path("/workspace/isaaclab/isaaclab.sh")
 TRAIN_SCRIPT = Path("/workspace/cyclotron/scripts/rsl_rl/train.py")
 EVALUATE_SCRIPT = Path("/workspace/cyclotron/scripts/getup/evaluate_supine_stage1.py")
-TRAIN_TASK = "Asimov1-GetUp-Supine-Stage1-v0"
+ASSIST_BANDS = os.environ.get("EPSILON_SUPINE_ASSIST_BANDS") == "1"
+TRAIN_TASK = "Asimov1-GetUp-Supine-AssistBands-v0" if ASSIST_BANDS else "Asimov1-GetUp-Supine-Stage1-v0"
 PLAY_TASK = "Asimov1-GetUp-Supine-Stage1-Play-v0"
-EXPERIMENT_NAME = "asimov1_getup_supine_stage1"
+EXPERIMENT_NAME = "asimov1_getup_supine_assist_bands" if ASSIST_BANDS else "asimov1_getup_supine_stage1"
 SUPINE_INDEX = 0
 
 
@@ -192,6 +193,7 @@ def main() -> None:
         "train_cache": {key: value for key, value in train_contract.items() if key != "episode_ids"},
         "heldout_cache": {key: value for key, value in heldout_contract.items() if key != "episode_ids"},
         "episode_overlap": 0,
+        "assistance_contract": "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay",
         "points": points,
     }
     (OUTPUT_ROOT / "learning-curve.json").write_text(json.dumps(learning_curve, indent=2) + "\n")
@@ -228,6 +230,7 @@ def main() -> None:
         "train_supine_states": train_contract["supine_states"],
         "heldout_supine_states": heldout_contract["supine_states"],
         "episode_overlap": 0,
+        "assistance_contract": "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay",
         "final_checkpoint_sha256": _sha256(OUTPUT_ROOT / "model_final.pt"),
     }
     (OUTPUT_ROOT / "experiment-summary.json").write_text(json.dumps(summary, indent=2) + "\n")

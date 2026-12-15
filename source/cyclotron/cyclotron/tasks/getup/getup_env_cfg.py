@@ -717,6 +717,21 @@ class Asimov1GetUpSupineStage1EnvCfg_PLAY(Asimov1GetUpEnvCfg_PLAY):
         self.events.reset_fallen.params["xy_range"] = 0.0
 
 
+@configclass
+class Asimov1GetUpSupineAssistBandsEnvCfg(Asimov1GetUpSupineStage1EnvCfg):
+    """Stage-I A/B variant with full, medium, light and zero support in every rollout batch.
+
+    Unlike the original threshold-gated curriculum, these bands are present from iteration zero and remain fixed by
+    environment index. All other task, cache, policy and reward settings are inherited unchanged.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.assist.scale_bands = (1.0, 0.66, 0.33, 0.0)
+        self.actions.assist.unassisted_fraction = 0.0
+        self.curriculum.assist = None
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Stage B fine-tune: resumes from a Stage A checkpoint (see agents/warm_start.py)
 # ---------------------------------------------------------------------------------------------------------------------

@@ -82,6 +82,13 @@ class Asimov1GetUpSupineStage1PPORunnerCfg(Asimov1GetUpPPORunnerCfg):
 
 
 @configclass
+class Asimov1GetUpSupineAssistBandsPPORunnerCfg(Asimov1GetUpSupineStage1PPORunnerCfg):
+    """The fixed-assistance-band A/B run, isolated from the threshold-gated baseline artifacts."""
+
+    experiment_name = "asimov1_getup_supine_assist_bands"
+
+
+@configclass
 class Asimov1GetUpStageBPPORunnerCfg(Asimov1GetUpPPORunnerCfg):
     """Stage B fine-tune: warm-started from a Stage A checkpoint via ``agents/warm_start.py``.
 

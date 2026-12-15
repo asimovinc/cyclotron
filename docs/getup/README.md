@@ -128,11 +128,38 @@ checkpoint shows the policy curling its legs above the torso while remaining
 supine, not a near-standing motion.
 
 This is evidence against simply increasing cache size or training this exact
-curriculum longer.  The next experiment should expose zero-assist attempts from
-the beginning and anneal assistance on a schedule (or use a fixed mixture of
-assist levels), then compare against the same 35 held-out poses.  The pilot's
-purpose was to make that curriculum failure visible before scaling to 4096
-environments or multiple pose categories.
+curriculum longer.  The pilot's purpose was to make that curriculum failure
+visible before scaling to 4096 environments or multiple pose categories.
+
+### Fixed assistance-band A/B (2026-12-15)
+
+The follow-up kept the caches, policy, rewards, seed, 256 environments,
+500-iteration budget and 35-pose held-out exam unchanged.  It replaced only the
+threshold-gated scalar assistance curriculum with four permanent environment
+bands present in every rollout: `1.0`, `0.66`, `0.33` and `0.0`.
+
+This variant also produced **0 / 35 stable unassisted stands at every one of 11
+checkpoints**.  Its deterministic assisted success peaked at 7.74%, the
+zero-support band remained at 0%, and its maximum observed pelvis height was
+0.481 m.  All three discovery signals were weaker than the threshold-gated
+baseline (13.15%, 0% and 0.601 m respectively).  The final zero-assist replay
+shows the same failure family: repeated leg lifting and curling while the torso
+remains on the floor.
+
+The threshold deadlock was therefore not the only blocker.  Simultaneous bands
+also introduce hidden dynamics because the actor does not observe the harness
+level (only the critic sees the applied force), while asking one unseeded policy
+to discover a contact sequence across 148 different starts.  The next learning
+slice should separate **motion discovery** from **pose generalization**:
+
+1. discover one mechanically valid rise from one canonical supine pose, using
+   the permissive Stage-I collision/effort contract;
+2. save the successful state/action trajectory;
+3. train a trajectory-tracking policy over the 148 walking-induced poses; and
+4. keep the same 35 episode-disjoint poses as the zero-assist exam.
+
+If assistance is scheduled during discovery, use one visible global regime per
+phase rather than mixing unobserved support levels inside a rollout batch.
 
 To inspect the collected distribution, replay selected episode IDs from
 `fall-episodes.pt` with the collector's visual-audit flags.  The replay uses
