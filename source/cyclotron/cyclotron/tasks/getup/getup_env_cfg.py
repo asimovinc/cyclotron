@@ -714,6 +714,50 @@ class Asimov1GetUpSupineCanonicalEnvCfg(Asimov1GetUpEnvCfg):
 
 
 @configclass
+class Asimov1GetUpSupineCanonicalZeroAssistEnvCfg(Asimov1GetUpSupineCanonicalEnvCfg):
+    """Canonical-pose control with identical train and evaluation dynamics.
+
+    The zero-dimensional assist action remains present so actor and critic observation layouts stay identical to the
+    assisted control, but its scale is fixed at zero and no curriculum can restore it during training.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.actions.assist.initial_scale = 0.0
+        self.actions.assist.unassisted_fraction = 1.0
+        self.curriculum.assist = None
+
+
+@configclass
+class Asimov1GetUpSupineCanonicalTorsoShapedEnvCfg(Asimov1GetUpSupineCanonicalZeroAssistEnvCfg):
+    """Zero-assist canonical discovery with order-free torso-rise shaping.
+
+    Pelvis height retains a small exploration signal, but receives full credit only as the torso link clears the
+    floor and rotates upright. No reward names a limb, contact order, or left/right strategy.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        torso_params = {
+            "gate_floor": 0.1,
+            "torso_min_height": 0.08,
+            "torso_target_height": 0.55,
+            "upright_floor": 0.2,
+        }
+        for name in ("height_coarse", "height_medium", "height_fine"):
+            term = getattr(self.rewards, name)
+            term.func = mdp.height_exp_torso_gated
+            term.params.update(torso_params)
+        self.rewards.height_record.func = mdp.height_record_torso_gated
+        self.rewards.height_record.params.update(torso_params)
+        self.rewards.torso_rise = RewTerm(
+            func=mdp.torso_rise_quality,
+            weight=8.0,
+            params={"min_height": 0.08, "target_height": 0.55, "upright_floor": 0.2},
+        )
+
+
+@configclass
 class Asimov1GetUpSupineCanonicalEnvCfg_PLAY(Asimov1GetUpEnvCfg_PLAY):
     """Noise-free, zero-assist exam of the exact canonical discovery pose."""
 

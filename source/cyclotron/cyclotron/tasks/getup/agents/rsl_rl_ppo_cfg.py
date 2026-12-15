@@ -97,6 +97,22 @@ class Asimov1GetUpSupineCanonicalPPORunnerCfg(Asimov1GetUpSupineStage1PPORunnerC
 
 
 @configclass
+class Asimov1GetUpSupineCanonicalZeroAssistPPORunnerCfg(Asimov1GetUpSupineCanonicalPPORunnerCfg):
+    """Canonical-pose A/B with the simulated torso support disabled throughout training."""
+
+    experiment_name = "asimov1_getup_supine_canonical_zero_assist"
+    run_name = "reward_control"
+
+
+@configclass
+class Asimov1GetUpSupineCanonicalTorsoShapedPPORunnerCfg(Asimov1GetUpSupineCanonicalPPORunnerCfg):
+    """Canonical zero-assist discovery with torso-rise shaping isolated in its own artifact namespace."""
+
+    experiment_name = "asimov1_getup_supine_canonical_torso_shaped"
+    run_name = "torso_rise"
+
+
+@configclass
 class Asimov1GetUpStageBPPORunnerCfg(Asimov1GetUpPPORunnerCfg):
     """Stage B fine-tune: warm-started from a Stage A checkpoint via ``agents/warm_start.py``.
 

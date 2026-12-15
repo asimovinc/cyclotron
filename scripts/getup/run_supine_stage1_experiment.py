@@ -20,16 +20,23 @@ ISAACLAB_LAUNCHER = Path("/workspace/isaaclab/isaaclab.sh")
 TRAIN_SCRIPT = Path("/workspace/cyclotron/scripts/rsl_rl/train.py")
 EVALUATE_SCRIPT = Path("/workspace/cyclotron/scripts/getup/evaluate_supine_stage1.py")
 ASSIST_BANDS = os.environ.get("EPSILON_SUPINE_ASSIST_BANDS") == "1"
-CANONICAL = os.environ.get("EPSILON_SUPINE_CANONICAL") == "1"
+TORSO_SHAPED = os.environ.get("EPSILON_SUPINE_TORSO_SHAPED") == "1"
+ZERO_ASSIST = TORSO_SHAPED or os.environ.get("EPSILON_SUPINE_ZERO_ASSIST") == "1"
+CANONICAL = ZERO_ASSIST or os.environ.get("EPSILON_SUPINE_CANONICAL") == "1"
+REUSE_EXPERIMENT = os.environ.get("EPSILON_SUPINE_REUSE_EXPERIMENT") == "1"
 TRAIN_TASK = (
-    "Asimov1-GetUp-Supine-Canonical-v0"
-    if CANONICAL
+    "Asimov1-GetUp-Supine-Canonical-TorsoShaped-v0"
+    if TORSO_SHAPED
+    else "Asimov1-GetUp-Supine-Canonical-ZeroAssist-v0" if ZERO_ASSIST
+    else "Asimov1-GetUp-Supine-Canonical-v0" if CANONICAL
     else "Asimov1-GetUp-Supine-AssistBands-v0" if ASSIST_BANDS else "Asimov1-GetUp-Supine-Stage1-v0"
 )
 PLAY_TASK = "Asimov1-GetUp-Supine-Canonical-Play-v0" if CANONICAL else "Asimov1-GetUp-Supine-Stage1-Play-v0"
 EXPERIMENT_NAME = (
-    "asimov1_getup_supine_canonical"
-    if CANONICAL
+    "asimov1_getup_supine_canonical_torso_shaped"
+    if TORSO_SHAPED
+    else "asimov1_getup_supine_canonical_zero_assist" if ZERO_ASSIST
+    else "asimov1_getup_supine_canonical" if CANONICAL
     else "asimov1_getup_supine_assist_bands" if ASSIST_BANDS else "asimov1_getup_supine_stage1"
 )
 SUPINE_INDEX = 0
@@ -142,25 +149,28 @@ def main() -> None:
             raise RuntimeError("train and held-out caches were built on different robot assets")
         train_environment = environment | {"ASIMOV_GETUP_CACHE": str(TRAIN_CACHE)}
         heldout_environment = environment | {"ASIMOV_GETUP_CACHE": str(HELDOUT_CACHE)}
-    _run(
-        [
-            str(ISAACLAB_LAUNCHER),
-            "-p",
-            str(TRAIN_SCRIPT),
-            "--task",
-            TRAIN_TASK,
-            "--num_envs",
-            str(num_envs),
-            "--max_iterations",
-            str(training_iterations),
-            "--seed",
-            "42",
-            "--headless",
-        ],
-        train_environment,
-    )
+    if REUSE_EXPERIMENT:
+        run_root = Path("/experiment/logs/rsl_rl") / EXPERIMENT_NAME
+    else:
+        _run(
+            [
+                str(ISAACLAB_LAUNCHER),
+                "-p",
+                str(TRAIN_SCRIPT),
+                "--task",
+                TRAIN_TASK,
+                "--num_envs",
+                str(num_envs),
+                "--max_iterations",
+                str(training_iterations),
+                "--seed",
+                "42",
+                "--headless",
+            ],
+            train_environment,
+        )
+        run_root = OUTPUT_ROOT / "logs" / "rsl_rl" / EXPERIMENT_NAME
 
-    run_root = OUTPUT_ROOT / "logs" / "rsl_rl" / EXPERIMENT_NAME
     run_dirs = sorted(path for path in run_root.iterdir() if path.is_dir())
     if len(run_dirs) != 1:
         raise RuntimeError(f"expected one training run under {run_root}, found {run_dirs}")
@@ -172,6 +182,7 @@ def main() -> None:
     points = []
     for checkpoint in checkpoints:
         iteration = _checkpoint_iteration(checkpoint)
+        checkpoint_root = Path("/experiment") if REUSE_EXPERIMENT else OUTPUT_ROOT
         evaluation_dir = OUTPUT_ROOT / "evaluations" / f"iter-{iteration:04d}"
         _run(
             [
@@ -197,7 +208,7 @@ def main() -> None:
         points.append(
             {
                 "iteration": iteration,
-                "checkpoint": str(checkpoint.relative_to(OUTPUT_ROOT)),
+                "checkpoint": str(checkpoint.relative_to(checkpoint_root)),
                 "success_rate_1s": overall.get("success_rate_1s"),
                 "success_rate_g1": overall.get("success_rate_g1"),
                 "time_to_stand_p50_s": overall.get("time_to_stand_p50_s"),
@@ -220,8 +231,10 @@ def main() -> None:
         "heldout_cache": {key: value for key, value in heldout_contract.items() if key != "episode_ids"},
         "episode_overlap": 0,
         "assistance_contract": (
-            "shared_scalar_threshold_decay"
-            if CANONICAL
+            "disabled_train_and_evaluation_torso_shaped"
+            if TORSO_SHAPED
+            else "disabled_train_and_evaluation" if ZERO_ASSIST
+            else "shared_scalar_threshold_decay" if CANONICAL
             else "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay"
         ),
         "pose_contract": "fixed_canonical_supine" if CANONICAL else "walking_fall_cache",
@@ -250,6 +263,7 @@ def main() -> None:
         "schema_version": 1,
         "status": "succeeded",
         "preflight": preflight,
+        "reused_training_artifact": REUSE_EXPERIMENT,
         "training_iterations": training_iterations,
         "num_envs": num_envs,
         "checkpoint_count": len(checkpoints),
@@ -262,8 +276,10 @@ def main() -> None:
         "heldout_supine_states": heldout_contract["supine_states"],
         "episode_overlap": 0,
         "assistance_contract": (
-            "shared_scalar_threshold_decay"
-            if CANONICAL
+            "disabled_train_and_evaluation_torso_shaped"
+            if TORSO_SHAPED
+            else "disabled_train_and_evaluation" if ZERO_ASSIST
+            else "shared_scalar_threshold_decay" if CANONICAL
             else "fixed_bands_1.0_0.66_0.33_0.0" if ASSIST_BANDS else "threshold_gated_decay"
         ),
         "pose_contract": "fixed_canonical_supine" if CANONICAL else "walking_fall_cache",

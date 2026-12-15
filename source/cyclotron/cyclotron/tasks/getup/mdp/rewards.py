@@ -123,6 +123,78 @@ def height_exp(env: ManagerBasedRLEnv, std: float, target_height: float = H_STAR
     return torch.exp(-torch.square(h - target_height) / std**2) * _active(env)
 
 
+def _torso_rise_quality_from_measurements(
+    torso_height: torch.Tensor,
+    torso_upright: torch.Tensor,
+    min_height: float = 0.08,
+    target_height: float = 0.55,
+    upright_floor: float = 0.2,
+) -> torch.Tensor:
+    """Smooth, order-free progress from floor-level/horizontal to high/upright.
+
+    ``upright_floor`` preserves a clearance gradient while the torso is still horizontal. It prevents the product
+    from becoming identically zero at the canonical supine reset without paying full credit for height alone.
+    """
+    clearance = ((torso_height - min_height) / (target_height - min_height)).clamp(0.0, 1.0)
+    vertical = ((torso_upright - 0.5) / 0.5).clamp(0.0, 1.0)
+    return clearance * (upright_floor + (1.0 - upright_floor) * vertical)
+
+
+def torso_rise_quality(
+    env: ManagerBasedRLEnv,
+    min_height: float = 0.08,
+    target_height: float = 0.55,
+    upright_floor: float = 0.2,
+) -> torch.Tensor:
+    """Torso height multiplied by progress toward vertical, independent of limb order or side."""
+    asset: Articulation = env.scene["robot"]
+    body_id = _body_ids(env, _TORSO)[0]
+    torso_height = asset.data.body_link_pos_w.torch[:, body_id, 2] - env.scene.env_origins[:, 2]
+    torso_upright = 0.5 * (1.0 - _torso_gravity(env)[:, 2])
+    return _torso_rise_quality_from_measurements(
+        torso_height, torso_upright, min_height=min_height, target_height=target_height, upright_floor=upright_floor
+    ) * _active(env)
+
+
+def height_exp_torso_gated(
+    env: ManagerBasedRLEnv,
+    std: float,
+    target_height: float = H_STAR,
+    gate_floor: float = 0.1,
+    torso_min_height: float = 0.08,
+    torso_target_height: float = 0.55,
+    upright_floor: float = 0.2,
+) -> torch.Tensor:
+    """Pelvis-height reward discounted until the torso itself rises and rotates toward vertical."""
+    raw = height_exp(env, std=std, target_height=target_height)
+    quality = torso_rise_quality(
+        env,
+        min_height=torso_min_height,
+        target_height=torso_target_height,
+        upright_floor=upright_floor,
+    )
+    return raw * (gate_floor + (1.0 - gate_floor) * quality)
+
+
+def height_record_torso_gated(
+    env: ManagerBasedRLEnv,
+    max_rate: float = 1.0,
+    gate_floor: float = 0.1,
+    torso_min_height: float = 0.08,
+    torso_target_height: float = 0.55,
+    upright_floor: float = 0.2,
+) -> torch.Tensor:
+    """New pelvis-height records discounted by the same torso-rise quality."""
+    raw = height_record(env, max_rate=max_rate)
+    quality = torso_rise_quality(
+        env,
+        min_height=torso_min_height,
+        target_height=torso_target_height,
+        upright_floor=upright_floor,
+    )
+    return raw * (gate_floor + (1.0 - gate_floor) * quality)
+
+
 def height_record(env: ManagerBasedRLEnv, max_rate: float = 1.0) -> torch.Tensor:
     """max(0, h - h_max,ep) / dt, clipped to ``max_rate`` [m/s]. Non-exploitable: pays only for new records."""
     st = ensure_state(env)

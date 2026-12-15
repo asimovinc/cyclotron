@@ -197,6 +197,45 @@ controlled changes:
 These conditions reject the observed loophole without prescribing left-versus-
 right hand order.  Keep stable feet-only standing as the terminal success gate.
 
+### Canonical zero-assist and torso-rise controls (2026-12-15)
+
+The zero-assist control removed the simulated torso harness during training as
+well as evaluation while preserving the canonical pose, policy, rewards and
+500-iteration budget.  All 11 checkpoints failed.  The untrained checkpoint
+was physically best: training reduced torso-link clearance from 0.165 m to
+about 0.105 m and left the torso nearly horizontal.  The harness was therefore
+misleading, but it was not the only blocker.
+
+The next control changed only the reward contract.  It added an order-free
+torso-rise quality term:
+
+```text
+clearance_progress * (0.2 + 0.8 * upright_progress)
+```
+
+and multiplied all pelvis-height terms by `0.1 + 0.9 * torso_rise_quality`.
+The small floors preserve exploration gradients at the horizontal reset; full
+credit requires the torso link to rise toward 0.55 m and rotate toward
+vertical.  The shaping names no limb, contact order or left/right strategy, and
+the existing feet-only stable-stand gate remains unchanged.
+
+This variant also produced **0 / 1 stable unassisted stands at all 11
+checkpoints**.  Its best learned checkpoint (iteration 400) reached only 0.172 m
+pelvis height and 0.117 m torso-link clearance; minimum torso tilt remained
+1.457 rad.  The waist stayed in contact for the full 15 s despite roughly 6.5 s
+of contact at each elbow, so those contacts never became a load-bearing torso
+rise.  The final checkpoint regressed to 0.104 m clearance and 1.507 rad tilt.
+
+These controls do not prove that every possible scalar reward is incapable of
+finding a rise.  They do show that further coefficient sweeps of the current
+PPO discovery setup are a poor next use of compute.  The next experiment should
+seed one mechanically valid Asimov-specific rise (trajectory optimization,
+teleoperation, retargeted motion or a hand-authored kinematic reference), then
+use the invariant torso/support rewards for tracking and perturbation rather
+than asking them to invent the contact transition from scratch.  Only after a
+seeded canonical rise succeeds should the reset distribution expand back to the
+148 training supines and the fixed 35-pose held-out exam.
+
 To inspect the collected distribution, replay selected episode IDs from
 `fall-episodes.pt` with the collector's visual-audit flags.  The replay uses
 the original command, disturbance timing and seed, then refuses the result
