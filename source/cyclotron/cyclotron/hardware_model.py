@@ -1,7 +1,7 @@
 """The robot's hardware parameters, read from the robot model: its urdf and the ``motors.yaml`` next to it.
 
-cyclotron holds no hardware parameters. The robot model folder (``ASIMOV_1_MODEL_DIR``: asimov-1's ``sim-model/``, or
-the hardware repository's ``projects/asimov-1/sim/``) is their only source::
+cyclotron holds no hardware parameters. The robot model folder (asimov-1's ``sim-model/``, or the folder
+``ASIMOV_1_MODEL_DIR`` names) is their only source::
 
     urdf/asimov_1_25dof.urdf   links, inertia, joints and their limits; each actuated joint names its motor
                                (``<joint ... motor="EC-A4310-P2-36">``)

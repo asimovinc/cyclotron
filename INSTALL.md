@@ -174,15 +174,6 @@ to this repository's checkout:
 export ASIMOV_1_MODEL_DIR=/path/to/asimov-1/sim-model
 ```
 
-Until asimov-1 publishes `motors.yaml`, train on the hardware repository's
-model directly. Its 25-DOF urdf is built from the stored 27-DOF one, so it is
-an untracked file and the run records the hardware commit as dirty:
-
-```bash
-python3 /path/to/hardware/projects/asimov-1/sim/derive_25dof.py
-export ASIMOV_1_MODEL_DIR=/path/to/hardware/projects/asimov-1/sim
-```
-
 Without it, `--export` and `--play` load the robot model each run was trained
 with, fetching an older one into cyclotron's cache when needed (see
 [The robot model](docs/code-changes-since-training.md#the-robot-model)); with

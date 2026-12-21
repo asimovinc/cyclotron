@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """CPU tests for the lower-body policy's upper-body motion sampling; run without launching Isaac Sim.
 
-Adapted from the 2026-10-26 lower-body run's tests to the hardware repo's 25-DOF robot model: the waist, both arms and
+Adapted from the 2026-10-26 lower-body run's tests to asimov-1's 25-DOF robot model: the waist, both arms and
 the neck are sampled, with that urdf's joint limits and elbow convention.
 """
 
@@ -50,7 +50,7 @@ NAMES = (
 )
 # The default pose of asimov_1.py.
 DEFAULTS = [0, 0.25, 0.05, 0, 1.0836, 0, -0.25, -0.05, 0, -1.0836, 0, 0, 0]
-# asimov_1_25dof.urdf (hardware repo) joint ranges, contracted to the configured 90% soft limits.
+# asimov_1_25dof.urdf joint ranges, contracted to the configured 90% soft limits.
 HARD_LIMITS = torch.tensor(
     [
         [-1.5708, 1.5708],  # waist_yaw_joint

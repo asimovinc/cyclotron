@@ -15,7 +15,7 @@ waist yaw joint, though it doesn't control it:
 * AMP: the leg joints only, so the discriminator compares leg motion with the reference;
 * pose rewards: the leg joints only, so the sampled upper body isn't penalized.
 
-Adapted from the 2026-10-26 lower-body run (``repro/lower-body-27dof-2026-10-26``), on the hardware repo's robot model:
+Adapted from the 2026-10-26 lower-body run (``repro/lower-body-27dof-2026-10-26``), on asimov-1's 25-DOF robot model:
 no grippers or wrist pitch joints, and the elbow angles in its urdf's convention.
 """
 
@@ -38,7 +38,7 @@ WAIST_JOINT_NAME = "waist_yaw_joint"
 OBSERVED_JOINT_NAMES = LEG_JOINT_NAMES + (WAIST_JOINT_NAME,)
 
 # The sampled upper-body motion (the 2026-10-26 run's settings). Joints a preset leaves out take their default pose
-# plus jitter. Preset angles are in the hardware urdf's convention; its elbows' zero is the forearm pointing forward
+# plus jitter. Preset angles are in the 25-DOF urdf's convention; its elbows' zero is the forearm pointing forward
 # (straight arm: left -1.48, right +1.48), and the 2026-10-26 run's urdf had the opposite elbow sign.
 UPPER_BODY_MOTION_CONFIG = {
     "sampling_weights": (0.5, 0.2, 0.2, 0.1),  # independent / mirrored / preset / neutral
