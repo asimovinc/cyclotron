@@ -29,6 +29,8 @@ class MotionDataset:
         self.robot = env.scene[asset_name]
         self.motion_files = list(motion_files)
         self.observation_terms = list(amp_obs_terms)
+        if joint_names is None:
+            joint_names = amp_observation_joints(env)
         self.joint_names = list(joint_names) if joint_names is not None else None
 
         sim_body_ids, self._body_names_resolved = self.robot.find_bodies(list(body_names), preserve_order=True)
@@ -261,12 +263,24 @@ class MotionDataset:
             yield torch.cat(state_features, dim=-1), torch.cat(next_state_features, dim=-1)
 
 
+def amp_observation_joints(env) -> list[str] | None:
+    """The joints, in order, of the environment's AMP observation group (``observations.amp.joint_pos``), so the expert
+    frames hold the joints the policy's AMP features do; None when the group has no such term."""
+    amp = getattr(getattr(getattr(env, "cfg", None), "observations", None), "amp", None)
+    term = getattr(amp, "joint_pos", None)
+    asset_cfg = (getattr(term, "params", None) or {}).get("asset_cfg")
+    names = getattr(asset_cfg, "joint_names", None)
+    return list(names) if names else None
+
+
 @configclass
 class MotionDatasetCfg:
     class_type: type[MotionDataset] = MotionDataset
     asset_name: str = "robot"
     motion_files: list[str] = MISSING
     joint_names: list[str] | None = None
+    """The joints of the expert frames, in order. None: those of the environment's AMP observation group
+    (``amp_observation_joints``), so the full-body and lower-body policies each get matching expert data."""
     body_names: list[str] = MISSING
     amp_obs_terms: list[str] = MISSING
     anchor_name: str = MISSING

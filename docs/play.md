@@ -46,7 +46,7 @@ Four things to know before loading anything else:
   was trained with, fetched into cyclotron's cache by the commit its
   `code_state.yaml` records when your checkout's differs, and prints
   `Robot model: sim-model/urdf/asimov_1.urdf @ <commit> (as trained)`
-  (`Robot model: <the checkout's URDF> (same URDF as trained)` when your
+  (`Robot model: <the checkout's URDF> (same URDF and motors.yaml as trained)` when your
   checkout's URDF is the run's); see
   [The robot model](code-changes-since-training.md#the-robot-model). When it
   can't be loaded, the current one is, and the robot model warning says why.

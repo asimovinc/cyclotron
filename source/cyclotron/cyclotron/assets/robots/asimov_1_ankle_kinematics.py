@@ -24,8 +24,11 @@ K_PITCH = 2.02
 K_ROLL = 0.80
 
 # --- geometry (m), left leg, knee-link frame ---
-_O_P = (0.0, 0.0, -0.29466)  # ankle pitch axis (y), URDF knee -> ankle_pitch origin
-_O_R_FROM_P = (-0.0015, 0.0, -0.01)  # ankle roll axis (-x) relative to the pitch axis
+# The two ankle joint origins of the urdf (left leg; the right leg's mirror them in y), which the linkage was fitted
+# to: ParallelAnkleActuatorCfg.check_hardware refuses a robot model whose urdf has others.
+KNEE_TO_ANKLE_PITCH = (0.0, 0.0, -0.29466)  # ankle pitch axis (y), URDF knee -> ankle_pitch origin
+ANKLE_PITCH_TO_ROLL = (-0.0015, 0.0, -0.01)  # ankle roll axis (-x) relative to the pitch axis
+_O_P, _O_R_FROM_P = KNEE_TO_ANKLE_PITCH, ANKLE_PITCH_TO_ROLL
 _RHO = 0.0405 / K_PITCH  # crank radius
 _F = {"A": (0.042, -0.016, 0.0), "B": (0.042, 0.016, 0.0)}  # rod ends on the foot-side bar, roll-link frame
 _M = {"A": (0.0405, 0.0, -0.0827), "B": (0.0405, 0.0, -0.1527)}  # crank axes (along x)

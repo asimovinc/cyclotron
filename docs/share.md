@@ -54,7 +54,18 @@ directory itself is not changed.
    `policy.onnx` or `policy.pt` whose actions differ from the checkpoint is
    always a stop. `--onnx <file>` is the only way to upload an existing ONNX
    file as is; it uploads no `policy.pt`.
-3. **Generates the model card** from `--title` and `--summary`.
+3. **Generates the model card** from `--title` and `--summary`. Runs whose
+   code isn't all in pushed commits can still be shared, but they are tagged.
+   - **`code-uncommitted`:** the run was trained with uncommitted changes in a
+     repository, or its record can't say.
+   - **`code-unpushed`:** one of its commits is on no remote branch. The run
+     records whether it was at training, and this machine's checkouts are
+     checked again, so pushing first drops the tag.
+
+   Each tag goes in the card's metadata, plus a line naming the
+   repositories. The patches of the changes stay in the run folder and are
+   never uploaded (see
+   [Committed code](code-changes-since-training.md#committed-code)).
 4. **Uploads everything as one git commit** on the Hub repo, with the message
    `Upload Asimov policy from <run folder name>`. The repo is created if it
    does not exist (`--private` makes it private). Any of the files in the

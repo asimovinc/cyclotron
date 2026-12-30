@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Asimov-1 AMP configurations."""
 
+import copy
 from pathlib import Path
 
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
@@ -75,11 +76,12 @@ class Asimov1AmpEnvCfg_PLAY(Asimov1VelocityEnvCfg_PLAY):
 class Asimov1AmpParallelAnkleEnvCfg(Asimov1AmpEnvCfg):
     def __post_init__(self):
         super().__post_init__()
-        self.scene.robot = self.scene.robot.replace(actuators=ASIMOV_1_PARALLEL_ANKLE_CFG.actuators)
+        # A copy: apply_hardware_model fills each group in for the urdf this config loads.
+        self.scene.robot = self.scene.robot.replace(actuators=copy.deepcopy(ASIMOV_1_PARALLEL_ANKLE_CFG.actuators))
 
 
 @configclass
 class Asimov1AmpParallelAnkleEnvCfg_PLAY(Asimov1AmpEnvCfg_PLAY):
     def __post_init__(self):
         super().__post_init__()
-        self.scene.robot = self.scene.robot.replace(actuators=ASIMOV_1_PARALLEL_ANKLE_CFG.actuators)
+        self.scene.robot = self.scene.robot.replace(actuators=copy.deepcopy(ASIMOV_1_PARALLEL_ANKLE_CFG.actuators))

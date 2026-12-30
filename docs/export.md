@@ -214,6 +214,12 @@ flowchart TD
    cyclotron recorded one) and nothing can check the export against its
    training code. The exported policy is tagged
    (`code_state_missing` in the [deploy metadata](#deploy-metadata)).
+   A run trained with uncommitted changes, in cyclotron, a submodule or Isaac
+   Lab, gets a warning naming the repositories, and its `trained_commit` ends
+   in `-dirty`. Commits on no remote branch get a note. The changes' patches
+   stay in the run's `git/` folder and are never copied into the export.
+   Neither stops the export, also with `--strict`. See
+   [Committed code](code-changes-since-training.md#committed-code).
 9. **The current code can hold every saved setting.** Stops when it can't,
    one line per setting: an observation term, actuator group or config field
    the code no longer has; a function it can't import under the saved name
@@ -242,8 +248,10 @@ flowchart TD
     C10c -->|"yes, or not recorded"| C10d{"10d. Robot model's URDF<br/>changed since training?"}
     C10d -->|"yes, --strict"| E10d["Stop"]
     C10d -->|yes| W10d["Warn"]
-    C10d -->|"no, or not recorded"| C11
-    W10d --> C11{"11. Code of the policy's network<br/>changed since training?"}
+    C10d -->|"no, or not recorded"| C10e
+    W10d --> C10e{"10e. Command ranges and default<br/>pose complete and valid?"}
+    C10e -->|no| E10e["Stop, also without --strict"]
+    C10e -->|"yes, or no deploy metadata"| C11{"11. Code of the policy's network<br/>changed since training?"}
     C11 -->|"yes, --strict"| E11["Stop"]
     C11 -->|yes| W11["Warn: list changes and<br/>the commit to check out"]
     C11 -->|"not recorded"| N11["Warn once<br/>(never stops)"]
@@ -254,7 +262,7 @@ flowchart TD
     C12 -->|no| E12["Stop: names each layer<br/>and size"]
     C12 -->|yes| Next(["Write policy.onnx and policy.pt,<br/>copy the run's yaml files,<br/>all in a staging folder"])
 
-    class E10,E10b,E10c,E10d,E11,E12 stop
+    class E10,E10b,E10c,E10d,E10e,E11,E12 stop
     class W10,W10d,W11,N11 warn
     class Next step
 ```
@@ -320,6 +328,19 @@ flowchart TD
       that records neither its robot model nor its joints and gains gets a
       note saying so. The result goes into the deploy metadata as
       `robot_model_check`.
+    - **10e. The velocity command ranges and the default pose are complete and
+      valid.** A robot runtime limits its commands with the ranges and moves
+      the robot to the pose, so export writes both correctly or not at all.
+      The ranges are read from the run's `env.yaml`
+      (`commands.twist.ranges`), since the current code's may differ:
+      `lin_vel_x`, `lin_vel_y` and `ang_vel_z` must each be there with
+      min <= max. A policy without a `twist` command has none, which is fine.
+      The pose is the run's `init_state.joint_pos`: every movable joint must
+      have a finite position within its limits, equal to its action offset
+      when the action takes that from the default pose. **Stops otherwise,
+      also without `--strict`**, naming every problem at once: `The run's
+      velocity command ranges or default pose can't go into the deploy
+      metadata:`. Skipped when the policy gets no deploy metadata.
 11. **The code of the policy's network is unchanged.** Training records the
     sha256 of the code behind the actor in `code_state.yaml` (`actor_code`):
     every module of rsl_rl's `models` and `modules` packages (the network
@@ -561,9 +582,21 @@ retune a robot. Torque limits and the actuator model are deliberately absent;
 they belong to the runtime's own configuration (and to `env.yaml`). Runtimes
 that read no metadata run the file unchanged, since the graph is untouched.
 
+Two keys are meant to be used, not only compared:
+
+- **`command_ranges`** limits the velocity commands the runtime sends. A
+  runtime about to drive a walking policy must refuse the file, and say so,
+  when it is `null` or missing (a version-1 file).
+- **`default_joint_pos`** is the pose to put the robot in before the policy
+  starts, so the runtime needs no starting pose of its own. Before moving
+  there it must check that the robot model and joint names are its own and
+  that every position is within its own joint limits, and refuse the policy
+  otherwise. It moves there at a limited speed, with its own gains and torque
+  limits.
+
 | Key | Value (all stored as strings) | Meaning |
 | --- | --- | --- |
-| `deploy_metadata_version` | `"1"` | Schema version. Refuse versions you do not know. |
+| `deploy_metadata_version` | `"2"` | Schema version. Refuse versions you do not know. Version 2 added `command_ranges` and `default_joint_pos`, which every version-2 file has. |
 | `obs_dim`, `action_dim` | int | Width of the graph's `obs` input and `actions` output, read from the graph itself. |
 | `joint_names` | JSON list of `action_dim` strings | The joint each action drives, in action order. The single most safety-critical check: a joint-order mismatch silently scrambles the robot. |
 | `action_scale`, `action_offset` | JSON lists of `action_dim` floats | The affine that turns a raw action into a position target: `target = action * scale + offset`. The offset is the run's default pose (`init_state.joint_pos` in its `env.yaml`) for tasks that use `use_default_offset`, without the per-environment jitter that `randomize_joint_default_pos` adds during training. |
@@ -572,11 +605,13 @@ that read no metadata run the file unchanged, since the graph is untouched.
 | `joint_stiffness`, `joint_damping` | JSON lists of `action_dim` floats | The PD gains (kp/kd) the targets were trained to be tracked with, from the run's configured actuators (not the simulated values, which randomization events can perturb). |
 | `sim_dt`, `decimation`, `policy_rate_hz` | float, int, float | The policy step: it was trained to act every `sim_dt x decimation` seconds. |
 | `observation_names` | JSON list of strings | The policy's input terms in order, as named in `env.yaml` (`<group>/<term>` when the actor reads several groups). The per-term recipe stays in `env.yaml`. |
+| `command_ranges` | JSON: `null`, or an object with `lin_vel_x`, `lin_vel_y` (m/s) and `ang_vel_z` (rad/s), each `[min, max]` | The velocity commands the policy was trained on, from the run's `env.yaml`. `null` when the policy has no `twist` command. `heading` is left out: it isn't a policy input. |
+| `default_joint_pos` | JSON object, joint name to float (rad) | The run's default pose (`init_state.joint_pos` in its `env.yaml`), without the jitter `randomize_joint_default_pos` adds during training. It has every movable joint of the robot, also those the policy doesn't drive, such as a lower-body policy's arms, so look joints up by name. The zero of each joint is that of the URDF named by the `robot_model_*` keys: the same numbers on another URDF can be another pose. |
 | `code_state_missing` | `"true"`, absent otherwise | Set when the run has no `code_state.yaml`, which cyclotron's training always writes: a checkpoint trained outside cyclotron, or a cyclotron run from before training recorded one (the two can't be told apart). Nothing could check the export against the code it was trained with. |
 | `actor_code` | `"unchanged"`, `"changed"`, `"unrecorded"` | Whether the code of the policy's network matched what `code_state.yaml` recorded at training (check 11). `"unrecorded"`: the run recorded none, so it couldn't be checked. `"changed"` only appears in a file from a plain `--export`, since `--strict` (and so `--share`) stops on it. |
 | `robot_model_check` | `"matched"`, `"changed"`, `"unchecked"` | Whether the URDF the export loaded has the sha256 `code_state.yaml` recorded at training (check 10d). Export loads the run's own robot model when it can, so `"changed"` means it couldn't, or `ASIMOV_1_MODEL_DIR` named another one. `"unchecked"`: the run recorded no sha256, or the current robot model isn't a local file. `"changed"` only appears in a file from a plain `--export`, since `--strict` stops on it; the joints and gains above still matched the run's, since check 10c stops otherwise. |
 | `trained_commit` | string, absent when unknown | The commit the run was trained with, from `code_state.yaml` (or the run's `git/` records), for traceability. Ends in `-dirty`, as `git describe --dirty` does, when the run had uncommitted changes, so the commit alone isn't its code, and also when the run didn't record whether it had any. |
-| `robot_model_name`, `robot_model_repo`, `robot_model_urdf_filepath`, `robot_model_sha256`, `robot_model_commit`, `robot_model_dirty` | strings (`robot_model_dirty` is JSON `true`/`false`); each absent when the run doesn't record it | The robot model the run was trained with, from `code_state.yaml`: the robot's name, from the `name` of the urdf's `<robot>` element (`asimov_1`), the model repository as `<owner>/<name>` of its `origin` remote (`menloresearch/asimov-1`), the urdf's path from that repository's root (`sim-model/urdf/asimov_1.urdf`), the urdf's sha256, the repository's commit, and whether the repository had uncommitted changes at training. Check out the commit and hash the urdf to get the exact model back; with `robot_model_dirty` true, the commit alone isn't it. When git doesn't track the urdf, the path is just its file name and the repository, commit and dirty keys are absent. |
+| `robot_model_name`, `robot_model_repo`, `robot_model_urdf_filepath`, `robot_model_sha256`, `robot_model_motors_sha256`, `robot_model_commit`, `robot_model_dirty` | strings (`robot_model_dirty` is JSON `true`/`false`); each absent when the run doesn't record it | The robot model the run was trained with, from `code_state.yaml`: the robot's name, from the `name` of the urdf's `<robot>` element (`asimov_1`), the model repository as `<owner>/<name>` of its `origin` remote (`menloresearch/asimov-1`), the urdf's path from that repository's root (`sim-model/urdf/asimov_1.urdf`), the urdf's sha256, the sha256 of the model's `motors.yaml` (the motor specs the run was trained with), the repository's commit, and whether the repository had uncommitted changes at training. Check out the commit and hash the urdf to get the exact model back; with `robot_model_dirty` true, the commit alone isn't it. When git doesn't track the urdf but it sits in a repository (a urdf built from a tracked one), the keys name that repository's commit and `robot_model_dirty` is true; outside any repository the path is just its file name and the repository, commit and dirty keys are absent. |
 
 The metadata is resolved from the live environment at export time, so patterns
 in the config (joint regexes, per-joint scales) arrive as concrete per-joint

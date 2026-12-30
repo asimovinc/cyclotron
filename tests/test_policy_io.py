@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from cyclotron import policy_io
-from cyclotron.policy_io import observation_names, policy_io_differences, resolve_policy_io
+from cyclotron.policy_io import observation_names, policy_io_differences, resolve_default_pose, resolve_policy_io
 
 ROBOT_JOINTS = ["left_hip", "right_hip", "left_knee", "right_knee"]
 ROBOT_BODIES = ["pelvis", "left_foot", "right_foot"]
@@ -25,7 +25,10 @@ class FakeJointPositionAction:
         if clip is not None:
             self._clip = torch.tensor([clip])
         # Isaac Lab 3.0 reports the joints of explicit actuators with zero solver gains; the configured ones count.
-        data = SimpleNamespace(joint_stiffness=torch.zeros(1, 4), joint_damping=torch.zeros(1, 4))
+        limits = SimpleNamespace(torch=torch.tensor([[[-1.5, 1.5]] * 4]))
+        data = SimpleNamespace(
+            joint_pos_limits=limits, joint_stiffness=torch.zeros(1, 4), joint_damping=torch.zeros(1, 4)
+        )
         actuators = {
             "hips": SimpleNamespace(joint_names_expr=[".*_hip"], stiffness=150.0, damping=5.0),
             "knees": SimpleNamespace(joint_names_expr=[".*_knee"], stiffness={".*": 200.0}, damping=8.0),
@@ -90,6 +93,32 @@ def test_actions_resolve_to_joints_in_action_order_with_their_values():
     }
     assert resolve_policy_io(env := make_env(FakeJointPositionAction(slice(None))), AGENT)["actions"]["clip"] is None
     assert resolve_policy_io(env, AGENT)["actions"]["joint_names"] == ROBOT_JOINTS
+
+
+def test_the_default_pose_is_the_configured_one_for_every_joint_of_the_robot():
+    legs = FakeJointPositionAction([2, 0])
+    legs.cfg.use_default_offset = True
+    # The live offset, as a startup event perturbs it, isn't the one the policy is deployed with.
+    legs._offset = torch.tensor([[0.46, -0.13]])
+    legs._asset.cfg.init_state = SimpleNamespace(joint_pos={"left_hip": -0.15, "right_hip": 0.15, "left_kne.": 0.45})
+    env = make_env(legs)
+    assert resolve_policy_io(env, AGENT)["actions"]["offset"] == [0.45, -0.15]
+    pose = resolve_default_pose(env)
+    # Every joint in the robot's order, driven or not; one the config gives no position has none, not a silent zero.
+    assert {name: entry["position"] for name, entry in pose.items()} == {
+        "left_hip": -0.15,
+        "right_hip": 0.15,
+        "left_knee": 0.45,
+        "right_knee": None,
+    }
+    assert {name: entry["offset"] for name, entry in pose.items() if entry["offset"] is not None} == {
+        "left_hip": -0.15,
+        "left_knee": 0.45,
+    }
+    assert pose["right_knee"]["limits"] == (-1.5, 1.5)
+    # An action offset that isn't the default pose says nothing about it.
+    legs.cfg.use_default_offset = False
+    assert all(entry["offset"] is None for entry in resolve_default_pose(env).values())
 
 
 def test_an_action_that_isnt_a_joint_position_target_is_not_resolved():

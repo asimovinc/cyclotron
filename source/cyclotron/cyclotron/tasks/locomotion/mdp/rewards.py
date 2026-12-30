@@ -17,7 +17,7 @@ from isaaclab.managers.manager_term_cfg import RewardTermCfg
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils.string import resolve_matching_names_values
 
-from .observations import FOOT_SITE_OFFSET, foot_pos_w, foot_vel_w
+from .observations import foot_pos_w, foot_vel_w
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -91,12 +91,14 @@ def heading_drift(
 def ankle_roll_overuse(
     env: ManagerBasedRLEnv,
     free_range: float,
-    joint_limit: float,
     asset_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
-    """Penalize ankle roll motion near the mechanical limit."""
+    """Penalize ankle roll motion near the mechanical limit: the joint's position limit in the robot model, on the
+    side the joint is on."""
     asset: Articulation = env.scene[asset_cfg.name]
     ankle_roll = asset.data.joint_pos.torch[:, asset_cfg.joint_ids]
+    limits = asset.data.joint_pos_limits.torch[:, asset_cfg.joint_ids]
+    joint_limit = torch.where(ankle_roll >= 0.0, limits[..., 1], -limits[..., 0])
     excess = torch.clamp(torch.abs(ankle_roll) - free_range, min=0.0)
     return torch.sum(torch.square(excess / (joint_limit - free_range)), dim=1)
 
@@ -198,9 +200,10 @@ def feet_clearance(
     command_name: str | None = None,
     command_threshold: float = 0.01,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    soles=None,
 ) -> torch.Tensor:
-    foot_z = foot_pos_w(env, asset_cfg)[:, :, 2]
-    vel_norm = torch.norm(foot_vel_w(env, asset_cfg)[:, :, :2], dim=-1)
+    foot_z = foot_pos_w(env, asset_cfg, soles)[:, :, 2]
+    vel_norm = torch.norm(foot_vel_w(env, asset_cfg, soles)[:, :, :2], dim=-1)
     cost = torch.sum(torch.abs(foot_z - target_height) * vel_norm, dim=1)
     if command_name is not None:
         cost = cost * _command_active(env, command_name, command_threshold)
@@ -222,9 +225,10 @@ class feet_swing_height(ManagerTermBase):
         command_name: str,
         command_threshold: float,
         asset_cfg: SceneEntityCfg,
+        soles=None,
     ) -> torch.Tensor:
         sensor: ContactSensor = env.scene.sensors[sensor_name]
-        foot_heights = foot_pos_w(env, asset_cfg)[:, :, 2]
+        foot_heights = foot_pos_w(env, asset_cfg, soles)[:, :, 2]
         in_air = ~_contact_flags(sensor)
         self._peak_heights = torch.where(
             in_air, torch.maximum(self._peak_heights, foot_heights), self._peak_heights
@@ -249,10 +253,11 @@ def feet_slip(
     command_name: str,
     command_threshold: float = 0.01,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    soles=None,
 ) -> torch.Tensor:
     sensor: ContactSensor = env.scene.sensors[sensor_name]
     in_contact = _contact_flags(sensor).float()
-    vel_xy_norm = torch.norm(foot_vel_w(env, asset_cfg)[:, :, :2], dim=-1)
+    vel_xy_norm = torch.norm(foot_vel_w(env, asset_cfg, soles)[:, :, :2], dim=-1)
     cost = torch.sum(torch.square(vel_xy_norm) * in_contact, dim=1)
     cost = cost * _command_active(env, command_name, command_threshold)
     num_in_contact = torch.clamp(torch.sum(in_contact), min=1)

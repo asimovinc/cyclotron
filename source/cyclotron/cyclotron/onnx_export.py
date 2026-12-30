@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 from contextlib import contextmanager
@@ -23,10 +24,73 @@ BUNDLE_YAMLS = RUN_CONFIGS
 OPTIONAL_BUNDLE_YAMLS = (CODE_STATE_FILE,)
 
 # Schema of the deploy metadata attached to policy.onnx; firmware should refuse versions it does not know.
-DEPLOY_METADATA_VERSION = "1"
+# 2 added command_ranges and default_joint_pos, which every version-2 file has.
+DEPLOY_METADATA_VERSION = "2"
+# The parts of the policy's velocity command. Not heading: it isn't a policy input, only a way to make ang_vel_z.
+COMMAND_RANGES = ("lin_vel_x", "lin_vel_y", "ang_vel_z")
+# How far (rad) a default position may be past a joint limit: the simulation stores limits as 32-bit floats.
+LIMIT_TOLERANCE = 1e-4
 
 # Steps the export check runs a recurrent policy for, from an empty memory: enough to use the memory it carries.
 RECURRENT_STEPS = 3
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def trained_command_ranges(env: dict) -> dict[str, list[float]] | None:
+    """The ``[min, max]`` velocity commands a run was trained on (``commands.twist.ranges``), None without a ``twist``
+    command.
+
+    ``env`` is the run's saved ``env.yaml``, never the live environment: export rebuilds that from the current code of
+    the task and doesn't restore command ranges (``policy_sections``). Raises ``ValueError`` naming every range that is
+    missing or has min > max.
+    """
+    twist = (env.get("commands") or {}).get("twist")
+    if twist is None:
+        return None
+    saved = twist.get("ranges") or {}
+    ranges, missing, problems = {}, [], []
+    for name in COMMAND_RANGES:
+        value = saved.get(name)
+        if not isinstance(value, (list, tuple)) or len(value) != 2 or not all(map(_is_number, value)):
+            missing.append(name)
+            continue
+        low, high = map(float, value)
+        if low > high:
+            problems.append(f"commands.twist.ranges.{name} has min {low:g} > max {high:g}; expected min <= max.")
+        ranges[name] = [low, high]
+    if missing:
+        problems.insert(
+            0,
+            f"commands.twist.ranges is missing {', '.join(missing)} (each must be [min, max], two numbers). lin_vel_x,"
+            " lin_vel_y and ang_vel_z are all required for Asimov walking policies: the runtime uses them to limit the"
+            " velocity commands it sends.",
+        )
+    if problems:
+        raise ValueError("\n".join(problems))
+    return ranges
+
+
+def checked_default_pose(pose: dict[str, dict]) -> dict[str, float]:
+    """The default position of every joint in ``pose`` (``resolve_default_pose``), once checked: the runtime moves the
+    robot to it. Raises ``ValueError`` naming every joint without a finite position, with one outside its limits, or
+    with one that isn't the action offset taken from it."""
+    problems = []
+    for joint, entry in pose.items():
+        position, (low, high), offset = entry["position"], entry["limits"], entry["offset"]
+        if position is None:
+            problems.append(f"{joint} has no default position: no pattern of init_state.joint_pos matches it.")
+        elif not _is_number(position):
+            problems.append(f"{joint} has default position {position}, not a finite number.")
+        elif not low - LIMIT_TOLERANCE <= position <= high + LIMIT_TOLERANCE:
+            problems.append(f"{joint} has default position {position:g}, outside its limits [{low:g}, {high:g}].")
+        elif offset is not None and not math.isclose(offset, position, abs_tol=1e-6):
+            problems.append(f"{joint} has default position {position:g}, but its action offset is {offset:g}.")
+    if problems:
+        raise ValueError("\n".join(problems))
+    return {joint: float(entry["position"]) for joint, entry in pose.items()}
 
 
 def deploy_metadata(
@@ -40,6 +104,8 @@ def deploy_metadata(
     sim_dt: float,
     decimation: int,
     observation_names: list[str],
+    command_ranges: dict[str, list[float]] | None,
+    default_joint_pos: dict[str, float],
     trained_commit: str | None,
     robot_model: dict | None = None,
     code_state_missing: bool = False,
@@ -52,11 +118,22 @@ def deploy_metadata(
     are in, how raw actions become position targets (clamped to ``[-raw_action_clip, raw_action_clip]`` when the run
     set ``clip_actions``, then ``target = action * scale + offset``, then an optional ``[low, high]`` clip per joint),
     the PD gains the targets were trained to be tracked with, the rate the policy was trained to run at, the ordered
-    observation terms its input is built from, and, for traceability, the training commit and the robot model the run
+    observation terms its input is built from, the velocity commands it was trained on (``command_ranges``), the pose to
+    put the robot in before it starts (``default_joint_pos``), and, for traceability, the training commit and the robot model the run
     was trained with (``robot_model`` as ``code_state.yaml`` records it), and whether the code of the network
     (``actor_code``: ``unchanged``, ``changed`` or ``unrecorded``) and the robot model export resolved the joints and
     gains with (``robot_model_check``: ``matched``, ``changed`` or ``unchecked``) matched what the run was trained
-    with. Training settings stay in the yaml files next to the ONNX; they are not deployment inputs.
+    with. Other training settings stay in the yaml files next to the ONNX; they are not deployment inputs. The command
+    ranges are one: they limit what the runtime may send.
+
+    ``command_ranges`` is None, written as ``null``, for a policy without a velocity command. That is on purpose: not
+    every policy walks, so export guarantees the ranges are complete and valid when there are any
+    (``trained_command_ranges``), not that there are. The firmware enforces presence, since only it knows whether it is
+    about to drive a walking policy: it must refuse one whose ranges are ``null``, or missing in a version-1 file.
+
+    ``default_joint_pos`` has every movable joint of the robot, also those the policy doesn't drive, so it isn't
+    ``action_offset``, which has the driven joints only and needn't be the default pose. The joint zeros are those of
+    the urdf in ``robot_model``.
     """
     per_joint = [action_scale, action_offset, joint_stiffness, joint_damping]
     if any(len(values) != len(joint_names) for values in per_joint):
@@ -76,6 +153,8 @@ def deploy_metadata(
         "decimation": str(int(decimation)),
         "policy_rate_hz": repr(1.0 / (float(sim_dt) * int(decimation))),
         "observation_names": json.dumps(observation_names),
+        "command_ranges": json.dumps(command_ranges),
+        "default_joint_pos": json.dumps(default_joint_pos),
     }
     if trained_commit:
         metadata["trained_commit"] = trained_commit
@@ -86,6 +165,7 @@ def deploy_metadata(
             "repo": robot_model.get("repo"),
             "urdf_filepath": robot_model.get("urdf_filepath"),
             "sha256": robot_model.get("sha256"),
+            "motors_sha256": robot_model.get("motors_sha256"),
             "commit": robot_model.get("commit"),
         }
         metadata.update({f"robot_model_{key}": value for key, value in fields.items() if value})
@@ -108,11 +188,14 @@ def deploy_metadata_from_io(
     run_dir: str,
     actor_code: str | None,
     robot_model_check: str | None,
+    command_ranges: dict[str, list[float]] | None,
+    default_joint_pos: dict[str, float],
 ) -> dict[str, str] | None:
     """``deploy_metadata`` for the policy's inputs and outputs as the live environment resolves them
     (``resolve_policy_io``), with the run's training record; None when the actions aren't joint position targets,
     which the contract can't describe (``io["unsupported"]`` says why). ``raw_action_clip`` is the run's
-    ``clip_actions``, which rsl_rl's environment wrapper applies to the raw actions."""
+    ``clip_actions``, which rsl_rl's environment wrapper applies to the raw actions; ``command_ranges`` and
+    ``default_joint_pos`` come from ``trained_command_ranges`` and ``checked_default_pose``."""
     actions = io["actions"]
     if actions is None:
         return None
@@ -127,6 +210,8 @@ def deploy_metadata_from_io(
         sim_dt=sim_dt,
         decimation=decimation,
         observation_names=observation_names(io),
+        command_ranges=command_ranges,
+        default_joint_pos=default_joint_pos,
         trained_commit=training_commit(run_dir),
         robot_model=training_robot_model(run_dir),
         code_state_missing=code_state_missing(run_dir),

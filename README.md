@@ -120,6 +120,9 @@ The same AMP task, but the ankle PD gains follow the nonlinear parallel ankle
 linkage (joint gains `J(q)^T K_m J(q)` from the robot's fixed motor gains)
 instead of being constant; targets and errors stay in joint space
 (see `source/cyclotron/cyclotron/assets/robots/asimov_1_ankle_actuator.py`).
+The ankles' armature, friction and torque limits are the robot model's
+(`motors.yaml` and the urdf), like every joint's; see
+[Robot model](INSTALL.md#robot-model).
 
 ```bash
 ./cyclotron.sh --train \

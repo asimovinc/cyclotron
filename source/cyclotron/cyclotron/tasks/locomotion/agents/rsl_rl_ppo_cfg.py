@@ -10,8 +10,6 @@ from isaaclab.utils import configclass
 
 from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
-from cyclotron.assets.robots.asimov_1 import ASIMOV_1_JOINT_NAMES
-
 from ..amp_env_cfg import (
     ASIMOV_1_AMP_OBS_TERMS,
     ASIMOV_1_ANCHOR_NAME,
@@ -119,7 +117,8 @@ class Asimov1AMPRunnerCfg(Asimov1PPORunnerCfg):
         max_grad_norm=1.0,
         amp_data=MotionDatasetCfg(
             motion_files=ASIMOV_1_MOTION_FILES,
-            joint_names=list(ASIMOV_1_JOINT_NAMES),
+            # The joints of the env's AMP observations: all 23, or the legs with env.lower_body_policy=true.
+            joint_names=None,
             body_names=list(ASIMOV_1_KEY_BODY_NAMES),
             amp_obs_terms=list(ASIMOV_1_AMP_OBS_TERMS),
             anchor_name=ASIMOV_1_ANCHOR_NAME,
