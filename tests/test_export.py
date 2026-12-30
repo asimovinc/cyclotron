@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from cyclotron import onnx_export
 from cyclotron.hub import checkpoints, infer_task
 from cyclotron.onnx_export import (
     attach_deploy_metadata,
+    checked_default_pose,
     copy_run_yamls,
     deploy_metadata,
     deploy_metadata_from_io,
@@ -21,6 +23,7 @@ from cyclotron.onnx_export import (
     max_jit_difference,
     max_onnx_difference,
     replace_export,
+    trained_command_ranges,
 )
 
 
@@ -200,6 +203,8 @@ def sample_metadata(**overrides):
         sim_dt=0.005,
         decimation=4,
         observation_names=["base_ang_vel", "joint_pos"],
+        command_ranges={"lin_vel_x": [-0.6, 0.8], "lin_vel_y": [-0.5, 0.5], "ang_vel_z": [-0.8, 0.8]},
+        default_joint_pos={"hip": 0.1, "knee": -0.4, "ankle": 0.3, "toe": 0.0, "neck": 0.2},
         trained_commit="32aef5c5ec11",
     )
     return deploy_metadata(**{**values, **overrides})
@@ -220,7 +225,10 @@ def test_deploy_metadata_round_trip_leaves_the_graph_unchanged(tmp_path, trained
     read = {entry.key: entry.value for entry in model.metadata_props}
     # The policy reads the 6-wide "policy" group and the 2-wide "extra" group; the graph outputs 4 actions.
     assert read["obs_dim"] == "8" and read["action_dim"] == "4"
-    assert read["deploy_metadata_version"] == "1"
+    assert read["deploy_metadata_version"] == "2"
+    assert json.loads(read["command_ranges"])["ang_vel_z"] == [-0.8, 0.8]
+    # Also the joints no action drives.
+    assert json.loads(read["default_joint_pos"])["neck"] == 0.2
     assert json.loads(read["joint_names"]) == ["hip", "knee", "ankle", "toe"]
     assert json.loads(read["action_clip"])[1] == [-1.0, 1.0]
     # The run's clip_actions, applied to the raw actions before the affine.
@@ -309,7 +317,7 @@ def test_deploy_metadata_from_io_keeps_each_per_joint_value_in_its_own_key(tmp_p
         "observations": {"policy": {"base_ang_vel": {}, "joint_pos": {"joints": ["hip", "knee"]}}},
     }
     run_dir = make_run(tmp_path)
-    metadata = deploy_metadata_from_io(io, 3.0, 0.005, 4, run_dir, "unchanged", "matched")
+    metadata = deploy_metadata_from_io(io, 3.0, 0.005, 4, run_dir, "unchanged", "matched", None, {"hip": 0.1})
     for key, field in (
         ("joint_names", "joint_names"),
         ("action_scale", "scale"),
@@ -321,10 +329,74 @@ def test_deploy_metadata_from_io_keeps_each_per_joint_value_in_its_own_key(tmp_p
         assert json.loads(metadata[key]) == io["actions"][field], key
     assert json.loads(metadata["observation_names"]) == ["base_ang_vel", "joint_pos"]
     assert metadata["raw_action_clip"] == "3.0" and metadata["decimation"] == "4" and metadata["sim_dt"] == "0.005"
+    # A policy without a velocity command says so; a missing key would mean a version-1 file.
+    assert metadata["command_ranges"] == "null" and json.loads(metadata["default_joint_pos"]) == {"hip": 0.1}
     assert metadata["code_state_missing"] == "true"
     assert metadata["actor_code"] == "unchanged" and metadata["robot_model_check"] == "matched"
     unsupported = {"actions": None, "unsupported": "Not joint positions.", "observations": io["observations"]}
-    assert deploy_metadata_from_io(unsupported, None, 0.005, 4, run_dir, None, None) is None
+    assert deploy_metadata_from_io(unsupported, None, 0.005, 4, run_dir, None, None, None, {}) is None
+
+
+def velocity_env(**ranges):
+    valid = {"lin_vel_x": (-0.6, 0.8), "lin_vel_y": (0.0, 0.0), "ang_vel_z": (-0.8, 0.8), "heading": (-3.14, 3.14)}
+    return {"commands": {"twist": {"ranges": {**valid, **ranges}}}}
+
+
+def test_trained_command_ranges_are_the_policys_command_inputs():
+    # min == max is a forward-only policy; heading isn't a policy input.
+    assert trained_command_ranges(velocity_env()) == {
+        "lin_vel_x": [-0.6, 0.8],
+        "lin_vel_y": [0.0, 0.0],
+        "ang_vel_z": [-0.8, 0.8],
+    }
+
+
+@pytest.mark.parametrize("env", [{}, {"commands": None}, {"commands": {}}, {"commands": {"pose": {}}}])
+def test_a_policy_without_a_velocity_command_has_no_command_ranges(env):
+    assert trained_command_ranges(env) is None
+
+
+@pytest.mark.parametrize("name", ["lin_vel_x", "lin_vel_y", "ang_vel_z"])
+@pytest.mark.parametrize("value", [None, (0.1,), (None, 0.5), ("a", "b"), (float("nan"), 1.0), 0.5])
+def test_a_missing_or_malformed_command_range_is_named(name, value):
+    with pytest.raises(ValueError, match=f"is missing {name} .*required for Asimov walking policies"):
+        trained_command_ranges(velocity_env(**{name: value}))
+
+
+def test_every_bad_command_range_is_reported_at_once():
+    with pytest.raises(ValueError) as error:
+        trained_command_ranges(velocity_env(lin_vel_x=(0.8, -0.6), lin_vel_y=None, ang_vel_z=None))
+    assert "is missing lin_vel_y, ang_vel_z" in str(error.value)
+    assert "commands.twist.ranges.lin_vel_x has min 0.8 > max -0.6; expected min <= max." in str(error.value)
+    with pytest.raises(ValueError, match="is missing lin_vel_x, lin_vel_y, ang_vel_z"):
+        trained_command_ranges({"commands": {"twist": {"ranges": None}}})
+
+
+def joint(position, offset=None, limits=(-1.0, 1.0)):
+    return {"position": position, "limits": limits, "offset": offset}
+
+
+def test_the_default_pose_covers_joints_the_policy_does_not_drive():
+    pose = {"hip": joint(-0.15, offset=-0.15), "neck": joint(0.2), "wheel": joint(9.0, limits=(-math.inf, math.inf))}
+    assert checked_default_pose(pose) == {"hip": -0.15, "neck": 0.2, "wheel": 9.0}
+    # A position at a limit the simulation rounded to 32 bits is inside it.
+    assert checked_default_pose({"knee": joint(1.0, limits=(0.0, 0.99999994))}) == {"knee": 1.0}
+
+
+def test_every_joint_with_a_bad_default_position_is_reported_at_once():
+    pose = {
+        "hip": joint(None),
+        "knee": joint(math.nan),
+        "ankle": joint(1.2),
+        "toe": joint(0.3, offset=0.1),
+        "neck": joint(0.0),
+    }
+    with pytest.raises(ValueError) as error:
+        checked_default_pose(pose)
+    lines = str(error.value).splitlines()
+    assert [line.split()[0] for line in lines] == ["hip", "knee", "ankle", "toe"]
+    assert "no default position" in lines[0] and "not a finite number" in lines[1]
+    assert "outside its limits [-1, 1]" in lines[2] and "its action offset is 0.1" in lines[3]
 
 
 def test_deploy_metadata_attach_replaces_earlier_values(tmp_path, trained):

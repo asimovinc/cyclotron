@@ -331,6 +331,7 @@ def test_asimov_1_model_dir_names_the_model_to_load(model_repo, monkeypatch):
     ("changes", "reason"),
     [
         ({"commit": None, "repo": None, "dirty": None}, "the run records no commit of it"),
+        ({"urdf_tracked": False}, "its urdf wasn't committed, unchanged, in its repository at training"),
         ({"dirty": True}, "its repository had uncommitted changes at training, so the commit alone isn't the model"),
         ({"dirty": None}, "its repository may have had uncommitted changes at training"),
         ({"repo": None}, "the run records no repository to fetch it from"),

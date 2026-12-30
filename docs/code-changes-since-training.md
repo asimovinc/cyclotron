@@ -14,11 +14,14 @@ Training therefore writes `params/code_state.yaml` next to
 `env.yaml` and `agent.yaml`, with only what the checks below use or a reader
 needs to find the training code again:
 
-- the git commit and branch, and whether there were uncommitted changes, plus
-  the Isaac Lab commit and the `isaacsim`, `isaaclab`, `rsl-rl-lib` and
-  `torch` versions (recorded, not compared);
-- the robot model: its URDF's sha256 and the commit of the repository it
-  comes from (`robot_model`);
+- for cyclotron, each of its submodules, and the Isaac Lab checkout and
+  editable packages it imports: the git commit, branch and remote, whether
+  there were uncommitted changes, whether the commit was on a remote branch,
+  and the patch holding the uncommitted changes (see
+  [Committed code](#committed-code)); plus the `isaacsim`, `isaaclab`,
+  `rsl-rl-lib` and `torch` versions (recorded, not compared);
+- the robot model: its URDF's sha256, the commit of the repository it
+  comes from, and whether the URDF is committed there (`robot_model`);
 - the sha256 of the code behind the policy's network: every module of
   rsl_rl's `models` and `modules`, and a custom network's own module
   (`actor_code`);
@@ -31,6 +34,110 @@ needs to find the training code again:
   run whose files no longer match (edited by hand, or deleted).
 
 It holds hashes and names, not code or local paths.
+
+## Committed code
+
+A run can only be rebuilt from its record if its code is in commits. Training
+therefore checks, before Isaac Sim starts, that **cyclotron and its
+checked-out submodules** (such as `third_party/asimov-1`) have nothing
+uncommitted:
+
+- changed files, and new files that aren't ignored, count;
+- files in `.gitignore` never count, so private local files are fine;
+- the commit doesn't need to be pushed. Training prints a note when it isn't
+  on any remote branch.
+
+When something is uncommitted, training lists it and asks:
+
+```
+[INFO] The code this run trains with has uncommitted changes:
+  cyclotron (main @ 8872e0a):
+     M source/cyclotron/cyclotron/tasks/locomotion/mdp/rewards.py
+    ?? source/cyclotron/cyclotron/tasks/locomotion/lower_body_env_cfg.py
+Commit them to a new branch exp/Asimov1-Velocity-AMP-v0/2026-12-08_10-15-02, on top of your current commit? Your branch, staging area and files stay as they are, and files in .gitignore are left out. [y/N]
+```
+
+Answering `y` makes a **snapshot**. The working tree is committed on top of
+your current commit, to a new branch `exp/<task>/<timestamp>`, in each
+repository with changes. Cyclotron's snapshot points at the submodules'
+snapshots. Your checkout stays exactly as it was: same branch, same staging
+area, same files. The run records the snapshot as its code. Push the branch
+(`git push origin exp/...`, in each repository named) to share it.
+
+The question needs a terminal. Runs without one, such as `--distributed`
+runs, background jobs and scripts, stop with the list unless they pass one of
+these flags:
+
+| Flag | What it does |
+| --- | --- |
+| `--snapshot` | Makes the snapshot without asking. |
+| `--allow-dirty` | Trains with the changes uncommitted. The run saves them as patches (below), and its commits alone don't give its code back. |
+
+New files over 50 MB stop a snapshot. They are data, not code. Add them to
+`.gitignore`, commit them yourself, or use `--allow-dirty`.
+
+The Isaac Lab checkout and editable packages never stop training. Their
+uncommitted changes get a warning and are saved as patches.
+
+### What `code_state.yaml` records per repository
+
+```yaml
+cyclotron:
+  commit: 4f0c2d1...        # the snapshot, when training made one
+  branch: exp/Asimov1-Velocity-AMP-v0/2026-12-08_10-15-02
+  remote: git@github.com:menloresearch/cyclotron.git
+  dirty: false              # uncommitted changes when the run was recorded
+  pushed: false             # on a remote branch, as the checkout last fetched them
+  snapshot_of: {commit: 8872e0a..., branch: main}
+submodules:
+  third_party/asimov-1: {commit: ..., branch: ..., remote: ..., dirty: false, pushed: true}
+  third_party/IsaacLab: {commit: e3f7d9f..., initialized: false}   # not checked out
+dependencies:
+  isaaclab: {commit: 81c0d4d..., branch: user/ariel/upperbody-ik, remote: ..., dirty: true, pushed: false,
+             patch: {file: git/isaaclab.patch, sha256: ...}}
+```
+
+- `dependencies` names where Isaac Lab is imported from, and any of
+  `isaacsim`, `isaaclab`, `rsl-rl-lib` or `torch` installed editable from a git
+  checkout. One that is a cyclotron submodule is recorded as
+  `{submodule: <path>}`.
+- `isaaclab_commit` is still written for older readers.
+- `robot_model.urdf_tracked` is false when the URDF isn't committed, unchanged,
+  in a repository: for example a copy outside asimov-1, or a new file there that
+  was never committed. Such a model can't be fetched by commit.
+
+### Patches
+
+A repository with uncommitted changes gets a `patch` entry: a file in the
+run's `git/` folder (`git/cyclotron.patch`, `git/asimov-1.patch`,
+`git/isaaclab.patch`) and its sha256. The patch holds every uncommitted change,
+new and binary files included. Ignored files aren't in it, and neither are new
+files over 50 MB; `patch_left_out` counts those. To rebuild the code:
+
+```bash
+git checkout <commit>
+git apply <run>/git/cyclotron.patch
+```
+
+Do the same in each submodule, at its recorded commit with its own patch.
+Patches stay in the run folder: `--export` never copies them, and `--share`
+never uploads them. `code_state.yaml` only names them.
+
+The `git/*.diff` files next to them are rsl_rl's own record. They hold only
+changes to files git already tracks.
+
+### Export and share
+
+`--export` reports which repositories had uncommitted changes, and which
+commits aren't on any remote branch. For the latter it checks this machine's
+checkouts again, so a commit pushed since training no longer counts. Neither
+is a stop, even with `--strict`.
+
+`--share` publishes such runs, tagged: the model card gets the Hub tag
+`code-uncommitted` or `code-unpushed`, plus a line naming the repositories (see
+[share.md](share.md)).
+
+## Code changes the checks catch
 
 Before loading a checkpoint, export and play compare the run with the current
 code and print what changed:

@@ -112,6 +112,7 @@ from cyclotron.code_state import (
     ACTOR_CODE_CHANGED,
     ACTOR_CODE_UNRECORDED,
     CODE_STATE_FILE,
+    PATCH_DIR,
     ROBOT_MODEL_CHANGED,
     ROBOT_MODEL_UNCHECKED,
     actor_code_differences,
@@ -121,12 +122,14 @@ from cyclotron.code_state import (
     edited_run_configs,
     read_code_state,
     robot_model_check,
+    training_code_status,
 )
 from cyclotron.onnx_export import (
     BUNDLE_YAMLS,
     OPTIONAL_BUNDLE_YAMLS,
     RECURRENT_STEPS,
     attach_deploy_metadata,
+    checked_default_pose,
     copy_run_yamls,
     deploy_metadata_from_io,
     existing_export_note,
@@ -134,8 +137,9 @@ from cyclotron.onnx_export import (
     max_jit_difference,
     max_onnx_difference,
     replace_export,
+    trained_command_ranges,
 )
-from cyclotron.policy_io import policy_io_differences, resolve_policy_io
+from cyclotron.policy_io import policy_io_differences, resolve_default_pose, resolve_policy_io
 from cyclotron.policy_loading import load_policy
 from cyclotron.robot_model import load_training_robot_model
 from cyclotron.run_config import (
@@ -324,6 +328,19 @@ def export(simulation: contextlib.ExitStack):
             f"[WARNING] Training couldn't record the code in {CODE_STATE_FILE} ({code_state['error']}),"
             " so only the env.yaml and agent.yaml hashes can be checked against it."
         )
+    # Reported, never a stop, also with --strict: --share may publish such a run, tagged.
+    status = training_code_status(run_dir)
+    if status["uncommitted"]:
+        log(
+            f"[WARNING] The run was trained with uncommitted changes in: {', '.join(status['uncommitted'])}. Its"
+            f" commits alone aren't its code; training saved the changes as patches in the run's {PATCH_DIR}/ folder,"
+            " which an export never copies. The exported policy's trained_commit ends in -dirty."
+        )
+    if status["unpushed"]:
+        log(
+            f"[INFO] Not on any remote branch: {', '.join(status['unpushed'])}. Push these commits so the run's code"
+            " can be checked out on another machine."
+        )
 
     problems = restore_policy_settings(env_cfg, agent_cfg, *load_run_configs(run_dir))
     if problems:
@@ -368,6 +385,25 @@ def export(simulation: contextlib.ExitStack):
         sys.exit(1)
     log("[INFO] Checked the rebuilt policy settings against the run's env.yaml and agent.yaml: they match.")
     io, robot_model = check_policy_io(env, run_dir, env_dict, agent_dict, log, robot_note)
+    command_ranges, default_joint_pos = None, {}
+    if io["actions"] is not None:
+        # Written into the deploy metadata, which a runtime limits its commands with and moves the robot to: checked
+        # before anything is exported, both reported at once.
+        problems = []
+        try:
+            command_ranges = trained_command_ranges(saved_configs[0])
+        except ValueError as error:
+            problems += str(error).splitlines()
+        try:
+            default_joint_pos = checked_default_pose(resolve_default_pose(env.unwrapped))
+        except ValueError as error:
+            problems += str(error).splitlines()
+        if problems:
+            log("[ERROR] The run's velocity command ranges or default pose can't go into the deploy metadata:")
+            for line in problems:
+                log(f"    {line}")
+            close_env(env)
+            sys.exit(1)
     if new:
         log("[WARNING] The current code has policy settings the run didn't save; they keep the current code's value:")
         for line in new:
@@ -432,7 +468,15 @@ def export(simulation: contextlib.ExitStack):
 
         unwrapped = env.unwrapped
         deploy = deploy_metadata_from_io(
-            io, agent_cfg.clip_actions, unwrapped.physics_dt, unwrapped.cfg.decimation, run_dir, actor_code, robot_model
+            io,
+            agent_cfg.clip_actions,
+            unwrapped.physics_dt,
+            unwrapped.cfg.decimation,
+            run_dir,
+            actor_code,
+            robot_model,
+            command_ranges,
+            default_joint_pos,
         )
         if deploy is None:
             log(f"[WARNING] {io['unsupported']} Not attaching deploy metadata.")

@@ -27,24 +27,28 @@ def _per_joint(value, count: int) -> list[float]:
     return [float(value)] * count
 
 
-def _configured_offset(term) -> list[float]:
-    """A joint position action's offset as configured, one float per joint.
+def _configured_pose(asset) -> dict[str, float]:
+    """The robot's configured default pose (``init_state.joint_pos``) by joint name, in the asset's joint order.
 
-    With ``use_default_offset`` the live offset is the default pose of the one environment export builds, which
-    startup events such as ``randomize_joint_default_pos`` perturb. Resolve the robot's configured
-    ``init_state.joint_pos`` the way Isaac Lab builds the default pose instead.
+    Not the live default pose, which startup events such as ``randomize_joint_default_pos`` perturb. A joint no
+    pattern of the config matches is left out; Isaac Lab puts it at zero.
     """
+    pose = {}
+    for name in asset.joint_names:
+        # Isaac Lab matches each pattern against the whole joint name, and refuses a joint two of them match.
+        for pattern, value in asset.cfg.init_state.joint_pos.items():
+            if re.fullmatch(pattern, name):
+                pose[name] = float(value)
+    return pose
+
+
+def _configured_offset(term) -> list[float]:
+    """A joint position action's offset as configured, one float per joint: with ``use_default_offset``, the robot's
+    configured default pose (``_configured_pose``)."""
     if not term.cfg.use_default_offset:
         return _per_joint(term._offset, len(term._joint_names))
-    from isaaclab.utils.string import resolve_matching_names_values
-
-    asset = term._asset
-    pose = [0.0] * asset.num_joints
-    indices, _, values = resolve_matching_names_values(asset.cfg.init_state.joint_pos, asset.joint_names)
-    for index, value in zip(indices, values):
-        pose[index] = float(value)
-    joint_ids = range(asset.num_joints) if isinstance(term._joint_ids, slice) else term._joint_ids
-    return [pose[int(i)] for i in joint_ids]
+    pose = _configured_pose(term._asset)
+    return [pose.get(name, 0.0) for name in term._joint_names]
 
 
 def _configured_gains(asset) -> dict[str, tuple[float, float]]:
@@ -165,6 +169,29 @@ def resolve_policy_io(env, agent: dict) -> dict:
     if unsupported:
         io["unsupported"] = unsupported
     return io
+
+
+def resolve_default_pose(env) -> dict[str, dict]:
+    """The default pose of the robot the policy's joint position actions drive, for every movable joint, also those no
+    action drives: ``{joint: {"position", "limits", "offset"}}`` in the asset's joint order.
+
+    ``position`` is the configured one (``_configured_pose``), None when the config gives the joint none. ``limits`` is
+    the ``(low, high)`` range the robot model allows. ``offset`` is the joint's action offset when its action term
+    takes it from the default pose (``use_default_offset``), None otherwise. Only for an environment whose actions
+    ``resolve_policy_io`` resolves.
+    """
+    pose = {}
+    terms = [env.action_manager.get_term(name) for name in env.action_manager.active_terms]
+    for asset in {id(term._asset): term._asset for term in terms}.values():
+        positions = _configured_pose(asset)
+        limits = asset.data.joint_pos_limits.torch[0].tolist()
+        for name, (low, high) in zip(asset.joint_names, limits):
+            pose[name] = {"position": positions.get(name), "limits": (low, high), "offset": None}
+    for term in terms:
+        if term.cfg.use_default_offset:
+            for name, offset in zip(term._joint_names, _configured_offset(term)):
+                pose[name]["offset"] = offset
+    return pose
 
 
 def observation_names(io: dict) -> list[str]:

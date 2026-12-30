@@ -43,6 +43,16 @@ def test_files_an_earlier_share_uploaded_and_this_one_doesnt_are_removed():
     assert share.stale_files(["notes.md", "policy.onnx"], ["policy.onnx"]) == []
 
 
+def test_a_run_trained_with_uncommitted_or_unpushed_code_is_shared_tagged():
+    assert share.code_tags({"uncommitted": [], "unpushed": []}) == ([], "")
+    tags, note = share.code_tags(
+        {"uncommitted": ["cyclotron (main @ abc1234)"], "unpushed": ["third_party/asimov-1 (exp/t/1 @ def5678)"]}
+    )
+    assert tags == ["code-uncommitted", "code-unpushed"]
+    assert "uncommitted changes in cyclotron (main @ abc1234). They are not published" in note
+    assert "third_party/asimov-1 (exp/t/1 @ def5678) (tag `code-unpushed`)" in note
+
+
 def test_a_dry_run_lists_the_exported_policy_and_the_run_settings(runs, monkeypatch, capsys):
     params = runs / "runA" / "params"
     params.mkdir()
